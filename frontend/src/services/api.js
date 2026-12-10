@@ -177,6 +177,14 @@ export const api = {
     return handleResponse(res);
   },
 
+  exportTransactions: async (params = {}) => {
+    const query = new URLSearchParams(params).toString();
+    const res = await fetch(`${BASE_URL}/transactions/export?${query}`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
   importBankStatement: async (formData) => {
     const res = await fetch(`${BASE_URL}/transactions/import-statement`, {
       method: 'POST',
@@ -251,6 +259,14 @@ export const api = {
   getReportAnalytics: async (params = {}) => {
     const query = new URLSearchParams(params).toString();
     const res = await fetch(`${BASE_URL}/reports/analytics?${query}`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  getFamilyReportAnalytics: async (params = {}) => {
+    const query = new URLSearchParams({ ...params, scope: 'family' }).toString();
+    const res = await fetch(`${BASE_URL}/reports/family?${query}`, {
       headers: { ...getAuthHeaders() },
     });
     return handleResponse(res);
@@ -361,21 +377,113 @@ export const api = {
     return handleResponse(res);
   },
 
-  getFamilySummary: async (workspaceId) => {
-    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}/summary`, {
+  getFamilyDetails: async (workspaceId) => {
+    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}`, {
       headers: { ...getAuthHeaders() },
     });
     return handleResponse(res);
   },
 
+  getFamilySummary: async (workspaceId, params = {}) => {
+    const query = new URLSearchParams(params).toString();
+    const qs = query ? `?${query}` : '';
+    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}/summary${qs}`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  updateFamilyMemberStatus: async (workspaceId, memberId, status) => {
+    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}/members/${memberId}/status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ status }),
+    });
+    return handleResponse(res);
+  },
+
+  respondToFamilyInvitation: async (workspaceId, action) => {
+    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}/invitation/respond`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ action }),
+    });
+    return handleResponse(res);
+  },
+
   inviteFamilyMember: async (workspaceId, data) => {
-    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}/members`, {
+    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}/invitations`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...getAuthHeaders(),
       },
       body: JSON.stringify(data),
+    });
+    return handleResponse(res);
+  },
+
+  sendFamilyInvitation: async (workspaceId, data) => {
+    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}/invitations`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(data),
+    });
+    return handleResponse(res);
+  },
+
+  getFamilyInvitations: async (workspaceId, status = '') => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}/invitations${qs}`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  getMyInvitations: async () => {
+    const res = await fetch(`${BASE_URL}/workspaces/invitations/my`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  acceptFamilyInvitation: async (invitationId) => {
+    const res = await fetch(`${BASE_URL}/workspaces/invitations/${invitationId}/accept`, {
+      method: 'POST',
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  rejectFamilyInvitation: async (invitationId) => {
+    const res = await fetch(`${BASE_URL}/workspaces/invitations/${invitationId}/reject`, {
+      method: 'POST',
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  resendFamilyInvitation: async (workspaceId, invitationId) => {
+    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}/invitations/${invitationId}/resend`, {
+      method: 'POST',
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  cancelFamilyInvitation: async (workspaceId, invitationId) => {
+    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}/invitations/${invitationId}/cancel`, {
+      method: 'POST',
+      headers: { ...getAuthHeaders() },
     });
     return handleResponse(res);
   },
@@ -431,6 +539,18 @@ export const api = {
   createBudget: async (data) => {
     const res = await fetch(`${BASE_URL}/planning/budgets`, {
       method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(data),
+    });
+    return handleResponse(res);
+  },
+
+  updateBudget: async (id, data) => {
+    const res = await fetch(`${BASE_URL}/planning/budgets/${id}`, {
+      method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         ...getAuthHeaders(),

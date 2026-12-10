@@ -35,22 +35,35 @@ const memberSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    profileImage: {
+      type: String,
+      default: '',
+    },
     role: {
       type: String,
-      enum: ['owner', 'admin', 'member', 'viewer'],
-      default: 'member',
+      enum: ['head_of_family', 'family_member', 'owner', 'admin', 'member', 'viewer'],
+      default: 'family_member',
     },
     status: {
       type: String,
-      enum: ['active', 'invited', 'pending'],
+      enum: ['active', 'inactive', 'invited', 'pending', 'removed'],
       default: 'active',
+    },
+    invitedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
     },
     joinedAt: {
       type: Date,
       default: Date.now,
     },
+    deactivatedAt: {
+      type: Date,
+      default: null,
+    },
   },
-  { _id: true }
+  { _id: true, timestamps: true }
 );
 
 const workspaceSchema = new mongoose.Schema(

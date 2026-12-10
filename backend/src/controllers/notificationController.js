@@ -1,8 +1,10 @@
 const mongoose = require('mongoose');
 const Notification = require('../models/Notification');
+const FamilyInvitation = require('../models/FamilyInvitation');
 const User = require('../models/User');
 const { checkAndSendRecurringNotifications } = require('../services/notificationService');
 const fallbackStore = require('../utils/fallbackStore');
+const { expireStaleInvitations } = require('./invitationController');
 
 const getNotifications = async (req, res) => {
   try {
@@ -19,16 +21,54 @@ const getNotifications = async (req, res) => {
       });
     }
 
+    await expireStaleInvitations({ invitedUserId: userId });
+
     const notifications = await Notification.find({ user: userId })
       .sort({ createdAt: -1 })
       .limit(30);
+
+    // Hydrate live invitation status onto family_invitation notifications
+    const invIds = notifications
+      .filter((n) => n.type === 'family_invitation' && (n.invitationId || n.relatedId))
+      .map((n) => n.invitationId || n.relatedId);
+
+    const invMap = new Map();
+    if (invIds.length > 0) {
+      const invs = await FamilyInvitation.find({ _id: { $in: invIds } })
+        .populate('familyId', 'name')
+        .populate('invitedBy', 'name');
+      invs.forEach((inv) => invMap.set(String(inv._id), inv));
+    }
+
+    const hydratedNotifications = notifications.map((n) => {
+      const obj = n.toObject();
+      if (obj.type === 'family_invitation') {
+        const key = String(obj.invitationId || obj.relatedId || '');
+        const inv = invMap.get(key);
+        if (inv) {
+          obj.metadata = {
+            ...(obj.metadata || {}),
+            invitationId: String(inv._id),
+            familyId: String(inv.familyId?._id || inv.familyId),
+            familyName: inv.familyId?.name || obj.metadata?.familyName || '',
+            invitedByName: inv.invitedBy?.name || obj.metadata?.invitedByName || 'Head of Family',
+            relationship: inv.relationship || obj.metadata?.relationship || '',
+            invitationDate: inv.createdAt,
+            expiresAt: inv.expiresAt,
+            status: inv.status,
+            message: inv.message || obj.metadata?.message || '',
+          };
+        }
+      }
+      return obj;
+    });
 
     const unreadCount = await Notification.countDocuments({ user: userId, isRead: false });
 
     res.status(200).json({
       success: true,
       unreadCount,
-      notifications,
+      notifications: hydratedNotifications,
       isDbConnected: true,
     });
   } catch (err) {

@@ -11,8 +11,11 @@ import {
   FileSpreadsheet,
   RotateCcw,
   Sparkles,
-  ArrowRight
+  ArrowRight,
+  Users,
+  Lock
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import {
   ResponsiveContainer,
   BarChart,
@@ -32,14 +35,36 @@ import { ModuleTour } from '../components/walkthrough/ModuleTour';
 export const ReportsPage = () => {
   const { user, setModuleTutorialDone } = useAuth();
 
-  const [timeframe, setTimeframe] = useState('all'); // 'all' | 'month' | 'quarter' | 'year' | 'custom'
+  const [timeframe, setTimeframe] = useState('all'); // 'all' | 'today' | 'week' | 'month' | 'last_month' | 'quarter' | 'year' | 'custom'
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [scope, setScope] = useState('personal');
+  const [familyContext, setFamilyContext] = useState(null);
+  const [memberFilter, setMemberFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState('All');
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
 
   // Tour state
   const [showTour, setShowTour] = useState(false);
+
+  useEffect(() => {
+    api.getWorkspaces()
+      .then((res) => {
+        if (res && res.success) {
+          const fam = (res.workspaces || []).find((w) => w.type === 'family' && w.isHeadOfFamily);
+          if (fam) {
+            setFamilyContext({
+              familyId: fam._id,
+              familyName: fam.name,
+              isHead: true,
+              members: fam.members || [],
+            });
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const fetchAnalytics = async () => {
     try {
@@ -48,6 +73,14 @@ export const ReportsPage = () => {
       if (timeframe === 'custom') {
         if (startDate) params.startDate = startDate;
         if (endDate) params.endDate = endDate;
+      }
+      if (categoryFilter && categoryFilter !== 'All') {
+        params.category = categoryFilter;
+      }
+      if (scope === 'family' && familyContext?.isHead) {
+        params.scope = 'family';
+        params.familyId = familyContext.familyId;
+        if (memberFilter && memberFilter !== 'all') params.memberId = memberFilter;
       }
 
       const res = await api.getReportAnalytics(params);
@@ -63,7 +96,7 @@ export const ReportsPage = () => {
 
   useEffect(() => {
     fetchAnalytics();
-  }, [timeframe, startDate, endDate]);
+  }, [timeframe, startDate, endDate, scope, memberFilter, categoryFilter]);
 
   // First-time walkthrough
   useEffect(() => {
@@ -91,19 +124,26 @@ export const ReportsPage = () => {
       const params = {};
       if (startDate) params.startDate = startDate;
       if (endDate) params.endDate = endDate;
-      const res = await api.getTransactions({ limit: 10000, ...params });
+      if (scope === 'family' && familyContext?.isHead) {
+        params.scope = 'family';
+        params.familyId = familyContext.familyId;
+        if (memberFilter && memberFilter !== 'all') params.memberId = memberFilter;
+      }
+      const res = await api.exportTransactions(params);
 
       if (!res.transactions || res.transactions.length === 0) {
         alert('No transactions found to export.');
         return;
       }
 
-      const headers = ['Date', 'Type', 'Category', 'Reason', 'Reference Number', 'Amount'];
+      const headers = ['Date', 'Member', 'Type', 'Category', 'Title/Reason', 'Method', 'Reference Number', 'Amount'];
       const rows = res.transactions.map((t) => [
         new Date(t.date).toISOString().split('T')[0],
+        `"${(t.memberName || user?.name || 'Member').replace(/"/g, '""')}"`,
         t.type,
         `"${t.category || ''}"`,
-        `"${(t.reason || '').replace(/"/g, '""')}"`,
+        `"${(t.title || t.reason || '').replace(/"/g, '""')}"`,
+        `"${t.paymentMethod || 'UPI'}"`,
         t.referenceNumber || '',
         t.amount,
       ]);
@@ -115,12 +155,71 @@ export const ReportsPage = () => {
       const encodedUri = encodeURI(csvContent);
       const link = document.createElement('a');
       link.setAttribute('href', encodedUri);
-      link.setAttribute('download', `Payment_Report_${new Date().toISOString().split('T')[0]}.csv`);
+      link.setAttribute('download', `ERM_${scope === 'family' ? 'Family_' : ''}Report_${new Date().toISOString().split('T')[0]}.csv`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
     } catch (err) {
       alert('Failed to export CSV: ' + err.message);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    try {
+      const params = {};
+      if (startDate) params.startDate = startDate;
+      if (endDate) params.endDate = endDate;
+      if (scope === 'family' && familyContext?.isHead) {
+        params.scope = 'family';
+        params.familyId = familyContext.familyId;
+        if (memberFilter && memberFilter !== 'all') params.memberId = memberFilter;
+      }
+      const res = await api.exportTransactions(params);
+      const wb = XLSX.utils.book_new();
+
+      const txRows = (res.transactions || []).map((t) => ({
+        Date: new Date(t.date).toISOString().split('T')[0],
+        Member: t.memberName || user?.name || 'Member',
+        Type: t.type === 'credit' ? 'Income' : 'Expense',
+        Category: t.category || '',
+        Title: t.title || t.reason || '',
+        Method: t.paymentMethod || 'UPI',
+        Amount: Number(t.amount) || 0,
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(txRows), 'Transactions');
+
+      if (scope === 'family' && analytics) {
+        if (analytics.memberIncomeReport?.length) {
+          XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(analytics.memberIncomeReport.map((m) => ({
+            Member: m.name,
+            Relationship: m.relationship,
+            TotalIncome: m.totalIncome,
+            SharePct: m.percentage,
+          }))), 'Member Income');
+        }
+        if (analytics.memberExpenseReport?.length) {
+          XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(analytics.memberExpenseReport.map((m) => ({
+            Member: m.name,
+            Relationship: m.relationship,
+            TotalExpense: m.totalExpense,
+            SharePct: m.percentage,
+          }))), 'Member Expenses');
+        }
+        if (analytics.budgetReport?.items?.length) {
+          XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(analytics.budgetReport.items.map((b) => ({
+            Member: b.memberName,
+            Category: b.category,
+            Budget: b.amount,
+            Spent: b.spent,
+            Remaining: b.remaining,
+            UtilizationPct: b.percentage,
+          }))), 'Budgets');
+        }
+      }
+
+      XLSX.writeFile(wb, `ERM_${scope === 'family' ? 'Family_' : ''}Report_${new Date().toISOString().split('T')[0]}.xlsx`);
+    } catch (err) {
+      alert('Failed to export Excel: ' + err.message);
     }
   };
 
@@ -184,7 +283,7 @@ export const ReportsPage = () => {
         </div>
 
         {/* Export & Print Buttons */}
-        <div id="rep-export-btn" className="flex items-center gap-2">
+        <div id="rep-export-btn" className="flex flex-wrap items-center gap-2">
           {/* Replay Tutorial Button */}
           <button
             onClick={() => setShowTour(true)}
@@ -203,16 +302,60 @@ export const ReportsPage = () => {
             <span>Export CSV</span>
           </button>
           <button
+            onClick={handleExportExcel}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-700 text-xs font-bold shadow-sm transition-all"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Export Excel</span>
+          </button>
+          <button
             onClick={handlePrint}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-purple-sm transition-all"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Print Report</span>
+            <span>Print / PDF</span>
           </button>
         </div>
       </div>
 
-      {/* Timeframe Selector Pill Bar */}
+      {/* Head of Family Reports Switcher */}
+      {familyContext?.isHead && (
+        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-purple-50 to-white border border-purple-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-brand-600 text-white flex items-center justify-center shrink-0">
+              <Users className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-extrabold text-slate-900">
+                Consolidated Family Reports ({familyContext.familyName})
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Includes member-wise income, member-wise expenses, recurring, budgets, monthly & yearly reports.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => { setScope('personal'); setMemberFilter('all'); }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                scope === 'personal' ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200 text-slate-600'
+              }`}
+            >
+              My Personal Reports
+            </button>
+            <button
+              onClick={() => setScope('family')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                scope === 'family' ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200 text-slate-600'
+              }`}
+            >
+              Family Reports
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Timeframe, Member & Category Selector Pill Bar */}
       <div id="rep-filters" className="p-4 rounded-3xl bg-white border border-brand-100 shadow-purple-sm space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mr-2">
@@ -220,10 +363,13 @@ export const ReportsPage = () => {
           </span>
           {[
             { id: 'all', label: 'All Time' },
+            { id: 'today', label: 'Today' },
+            { id: 'week', label: 'This Week' },
             { id: 'month', label: 'This Month' },
+            { id: 'last_month', label: 'Last Month' },
             { id: 'quarter', label: 'This Quarter' },
             { id: 'year', label: 'This Year' },
-            { id: 'custom', label: 'Custom Date Range' },
+            { id: 'custom', label: 'Custom Range' },
           ].map((tf) => (
             <button
               key={tf.id}
@@ -237,6 +383,38 @@ export const ReportsPage = () => {
               {tf.label}
             </button>
           ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100 text-xs">
+          {scope === 'family' && familyContext?.members && (
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-500 font-semibold">Member:</span>
+              <select
+                value={memberFilter}
+                onChange={(e) => setMemberFilter(e.target.value)}
+                className="px-2.5 py-1 rounded-lg border border-purple-200 text-brand-700 font-semibold"
+              >
+                <option value="all">All Family Members</option>
+                {familyContext.members.map((m) => (
+                  <option key={m._id} value={m._id}>{m.fullName || m.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-500 font-semibold">Category:</span>
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700"
+            >
+              <option value="All">All Categories</option>
+              {['Salary', 'Consulting', 'Investment', 'Rental Income', 'Home Loan', 'Car Loan', 'EMI', 'Food & Dining', 'Shopping', 'Utilities', 'Rent', 'Health & Medical', 'Education', 'Other'].map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {/* Custom Date Pickers */}
@@ -419,6 +597,160 @@ export const ReportsPage = () => {
           </div>
         </div>
       </div>
+
+      {/* Consolidated Family Reports Breakdown (Member-Wise Income, Expenses, Budgets, Monthly & Yearly) */}
+      {scope === 'family' && analytics && (
+        <div className="space-y-6">
+          {/* Member-Wise Income & Expense Reports */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="p-6 rounded-3xl bg-white border border-brand-100 shadow-purple-sm">
+              <h3 className="text-base font-bold text-slate-900 mb-1">Member-Wise Income Report</h3>
+              <p className="text-xs text-slate-500 mb-4">Total income earned per family member</p>
+              <div className="space-y-2.5">
+                {(analytics.memberIncomeReport || []).length === 0 ? (
+                  <p className="text-xs text-slate-400">No income records in this period.</p>
+                ) : (
+                  analytics.memberIncomeReport.map((m) => (
+                    <div key={String(m.memberId)} className="p-3 rounded-2xl bg-emerald-50/40 border border-emerald-100 flex items-center justify-between text-xs">
+                      <div>
+                        <span className="font-bold text-slate-900">{m.name}</span>
+                        <span className="text-[10px] text-slate-500 ml-2">({m.count} credits • {m.percentage}%)</span>
+                      </div>
+                      <span className="font-black text-emerald-700">{formatCurrency(m.totalIncome)}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="p-6 rounded-3xl bg-white border border-brand-100 shadow-purple-sm">
+              <h3 className="text-base font-bold text-slate-900 mb-1">Member-Wise Expense Report</h3>
+              <p className="text-xs text-slate-500 mb-4">Total expenses spent per family member</p>
+              <div className="space-y-2.5">
+                {(analytics.memberExpenseReport || []).length === 0 ? (
+                  <p className="text-xs text-slate-400">No expense records in this period.</p>
+                ) : (
+                  analytics.memberExpenseReport.map((m) => (
+                    <div key={String(m.memberId)} className="p-3 rounded-2xl bg-rose-50/40 border border-rose-100 flex items-center justify-between text-xs">
+                      <div>
+                        <span className="font-bold text-slate-900">{m.name}</span>
+                        <span className="text-[10px] text-slate-500 ml-2">({m.count} debits • {m.percentage}%)</span>
+                      </div>
+                      <span className="font-black text-rose-700">{formatCurrency(m.totalExpense)}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Budget Utilization Report & Recurring Payment Report */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="p-6 rounded-3xl bg-white border border-brand-100 shadow-purple-sm">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Budget Utilization Report</h3>
+                  <p className="text-xs text-slate-500">Overall utilization: {analytics.budgetReport?.utilizationPercentage || 0}%</p>
+                </div>
+                <span className="text-xs font-black text-brand-700">
+                  {formatCurrency(analytics.budgetReport?.totalSpent)} / {formatCurrency(analytics.budgetReport?.totalBudget)}
+                </span>
+              </div>
+              <div className="space-y-2 max-h-60 overflow-y-auto">
+                {(analytics.budgetReport?.items || []).map((b) => (
+                  <div key={b._id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs flex items-center justify-between">
+                    <div>
+                      <span className="font-bold text-slate-800">{b.category}</span>
+                      <span className="text-[10px] text-slate-500 ml-1.5">• {b.memberName}</span>
+                    </div>
+                    <span className={`font-bold ${b.isOverBudget ? 'text-rose-600' : 'text-slate-800'}`}>
+                      {formatCurrency(b.spent)} / {formatCurrency(b.amount)} ({b.percentage}%)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-6 rounded-3xl bg-white border border-brand-100 shadow-purple-sm">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Recurring Payment Report</h3>
+                  <p className="text-xs text-slate-500">{analytics.recurringReport?.count || 0} active commitments</p>
+                </div>
+                <span className="text-xs font-black text-brand-700">
+                  {formatCurrency(analytics.recurringReport?.totalAmount)}
+                </span>
+              </div>
+              <div className="space-y-2 max-h-60 overflow-y-auto">
+                {(analytics.recurringReport?.items || []).map((r) => (
+                  <div key={r._id} className="p-2.5 rounded-xl bg-purple-50/40 border border-purple-100 text-xs flex items-center justify-between">
+                    <div>
+                      <span className="font-bold text-slate-800">{r.title}</span>
+                      <span className="text-[10px] text-brand-700 ml-1.5">• {r.memberName} ({r.recurrenceType})</span>
+                    </div>
+                    <span className="font-bold text-slate-900">{formatCurrency(r.amount)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Monthly & Yearly Family Financial Reports */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="p-6 rounded-3xl bg-white border border-brand-100 shadow-purple-sm">
+              <h3 className="text-base font-bold text-slate-900 mb-3">Monthly Family Financial Report</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-slate-400 uppercase text-[10px]">
+                      <th className="py-2">Month</th>
+                      <th className="py-2 text-right">Income</th>
+                      <th className="py-2 text-right">Expenses</th>
+                      <th className="py-2 text-right">Net Savings</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-50">
+                    {(analytics.monthlyReport || []).map((mr) => (
+                      <tr key={mr._id}>
+                        <td className="py-2 font-bold text-slate-800">{mr._id}</td>
+                        <td className="py-2 text-right text-emerald-600 font-semibold">{formatCurrency(mr.income)}</td>
+                        <td className="py-2 text-right text-rose-600 font-semibold">{formatCurrency(mr.expense)}</td>
+                        <td className="py-2 text-right text-brand-700 font-bold">{formatCurrency(mr.savings)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="p-6 rounded-3xl bg-white border border-brand-100 shadow-purple-sm">
+              <h3 className="text-base font-bold text-slate-900 mb-3">Yearly Family Financial Report</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-slate-400 uppercase text-[10px]">
+                      <th className="py-2">Year</th>
+                      <th className="py-2 text-right">Income</th>
+                      <th className="py-2 text-right">Expenses</th>
+                      <th className="py-2 text-right">Net Savings</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-50">
+                    {(analytics.yearlyReport || []).map((yr) => (
+                      <tr key={yr.year}>
+                        <td className="py-2 font-bold text-slate-800">{yr.year}</td>
+                        <td className="py-2 text-right text-emerald-600 font-semibold">{formatCurrency(yr.income)}</td>
+                        <td className="py-2 text-right text-rose-600 font-semibold">{formatCurrency(yr.expense)}</td>
+                        <td className="py-2 text-right text-brand-700 font-bold">{formatCurrency(yr.savings)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

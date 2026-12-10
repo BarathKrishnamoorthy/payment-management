@@ -27,6 +27,17 @@ const recurringPaymentSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    workspaceId: {
+      type: String,
+      default: 'personal',
+      index: true,
+    },
+    familyId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Workspace',
+      default: null,
+      index: true,
+    },
     title: {
       type: String,
       required: true,
@@ -34,8 +45,16 @@ const recurringPaymentSchema = new mongoose.Schema(
     },
     paymentType: {
       type: String,
-      enum: ['EMI', 'Bank Loan', 'Subscription', 'Gold Loan', 'Home Loan', 'Car Loan', 'Other'],
+      enum: ['EMI', 'Bank Loan', 'Personal Loan', 'Subscription', 'Gold Loan', 'Home Loan', 'Car Loan', 'Insurance', 'Rent', 'Electricity', 'Other'],
       required: true,
+    },
+    startDate: {
+      type: Date,
+      default: Date.now,
+    },
+    endDate: {
+      type: Date,
+      default: null,
     },
     dueDate: {
       type: Date,
@@ -43,7 +62,7 @@ const recurringPaymentSchema = new mongoose.Schema(
     },
     recurrenceType: {
       type: String,
-      enum: ['Daily', 'Monthly', 'Quarterly', 'Yearly'],
+      enum: ['Daily', 'Weekly', 'Monthly', 'Quarterly', 'Yearly'],
       required: true,
     },
     amount: {
@@ -82,6 +101,7 @@ const recurringPaymentSchema = new mongoose.Schema(
 
 recurringPaymentSchema.index({ user: 1, nextDueDate: 1 });
 recurringPaymentSchema.index({ user: 1, status: 1 });
+recurringPaymentSchema.index({ familyId: 1, status: 1, nextDueDate: 1 });
 
 module.exports = mongoose.model('RecurringPayment', recurringPaymentSchema);
 

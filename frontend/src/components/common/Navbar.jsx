@@ -111,15 +111,15 @@ export const Navbar = ({
   const initial = (displayName.charAt(0) || 'C').toUpperCase();
 
   return (
-    <header className="sticky top-0 z-40 px-3 sm:px-6 pt-3 pb-2 w-full">
-      <div className="max-w-[1600px] mx-auto bg-white rounded-2xl lg:rounded-full border border-purple-100 shadow-[0_6px_25px_rgba(124,58,237,0.06)] px-4 sm:px-6 py-2 flex items-center justify-between gap-3 sm:gap-4 transition-all">
+    <header className="sticky top-0 z-40 px-2.5 sm:px-4 xl:px-6 pt-3 pb-2 w-full max-w-full overflow-x-clip">
+      <div className="w-full max-w-[1600px] mx-auto bg-white rounded-2xl lg:rounded-full border border-purple-100 shadow-[0_6px_25px_rgba(124,58,237,0.06)] px-3 sm:px-4 xl:px-6 py-2 flex items-center justify-between gap-2 xl:gap-3 transition-all">
         {/* Left: Brand Logo & Title */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink">
           {/* Hamburger Menu Toggle (Mobile & Tablet) */}
           <button
             type="button"
             onClick={onToggleMobileMenu}
-            className="lg:hidden p-1.5 rounded-xl border border-purple-100 bg-white hover:bg-purple-50 text-slate-700 transition-colors focus:outline-none"
+            className="lg:hidden p-1.5 rounded-xl border border-purple-100 bg-white hover:bg-purple-50 text-slate-700 transition-colors focus:outline-none shrink-0"
             aria-label="Toggle Navigation Menu"
           >
             {isMobileMenuOpen ? (
@@ -131,25 +131,25 @@ export const Navbar = ({
 
           {/* Logo + Every Rupee Matters Text */}
           <div
-            className="flex items-center gap-2.5 cursor-pointer shrink-0"
+            className="flex items-center gap-2 cursor-pointer min-w-0 shrink"
             onClick={() => navigate('/dashboard')}
           >
             <img
               src="/logo-icon.png"
               alt="Every Rupee Matters Logo"
-              className="w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0"
+              className="w-7 h-7 sm:w-8 sm:h-8 xl:w-9 xl:h-9 object-contain shrink-0"
             />
-            <span className="font-extrabold text-xs sm:text-sm tracking-wider text-[#63278D] font-sans uppercase select-none">
+            <span className="font-extrabold text-[11px] sm:text-xs xl:text-[13px] tracking-wide xl:tracking-wider text-[#63278D] font-sans uppercase select-none truncate">
               EVERY RUPEE MATTERS
             </span>
           </div>
 
           {/* Subtle vertical divider matching design */}
-          <div className="h-5 w-[1px] bg-slate-200 ml-1 mr-1 hidden xl:block" />
+          <div className="h-5 w-[1px] bg-slate-200 ml-1 mr-1 hidden 2xl:block shrink-0" />
         </div>
 
         {/* Center: Top Navigation Tabs matching user design */}
-        <nav className="hidden lg:flex items-center gap-1 xl:gap-2">
+        <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 2xl:gap-2 min-w-0 shrink-0">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = location.pathname === item.path;
@@ -157,7 +157,7 @@ export const Navbar = ({
               <button
                 key={item.path}
                 onClick={() => navigate(item.path)}
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-full transition-all duration-200 text-left ${
+                className={`flex items-center gap-1.5 xl:gap-2 px-2.5 2xl:px-3.5 py-1.5 rounded-full transition-all duration-200 text-left whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'bg-[#6D28D9] text-white shadow-purple-sm'
                     : 'text-slate-700 hover:text-brand-700 hover:bg-purple-50/70'
@@ -198,11 +198,11 @@ export const Navbar = ({
             );
           })}
           {/* Dropdown for More Modules (Accounts, Family, Budgets, Loans) */}
-          <div className="relative" ref={moreMenuRef}>
+          <div className="relative shrink-0" ref={moreMenuRef}>
             <button
               type="button"
               onClick={() => setShowMoreMenu((prev) => !prev)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full transition-all duration-200 text-left ${
+              className={`flex items-center gap-1.5 px-2.5 2xl:px-3 py-1.5 rounded-full transition-all duration-200 text-left whitespace-nowrap ${
                 isMoreActive
                   ? 'bg-[#6D28D9] text-white shadow-purple-sm'
                   : 'text-slate-700 hover:text-brand-700 hover:bg-purple-50/70'
@@ -214,14 +214,14 @@ export const Navbar = ({
                 }`}
               />
               <span
-                className={`text-xs font-bold ${
+                className={`text-xs font-bold truncate max-w-[100px] 2xl:max-w-none ${
                   isMoreActive ? 'text-white' : 'text-slate-800'
                 }`}
               >
                 {activeMoreItem ? activeMoreItem.label : 'More'}
               </span>
               <ChevronDown
-                className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
                   showMoreMenu ? 'rotate-180' : ''
                 } ${isMoreActive ? 'text-white' : 'text-slate-400'}`}
               />
@@ -269,50 +269,57 @@ export const Navbar = ({
         </nav>
 
         {/* Right: Search, Notification Bell & User Profile */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0 min-w-0">
           {/* Search Pill Input with Ctrl + K */}
           <div
             onClick={() => navigate('/transactions')}
-            className="hidden md:flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#F8FAFC] border border-slate-200/90 text-slate-400 text-xs cursor-pointer hover:border-purple-300 transition-colors w-44 lg:w-56"
+            title="Search transactions (Ctrl + K)"
+            className="hidden md:flex items-center justify-start lg:justify-center xl:justify-start gap-2 md:w-40 lg:w-9 lg:h-9 lg:px-0 xl:w-32 xl:px-3 2xl:w-52 px-3 py-1.5 rounded-full bg-[#F8FAFC] border border-slate-200/90 text-slate-400 text-xs cursor-pointer hover:border-purple-300 transition-colors shrink-0"
           >
             <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span className="flex-1 text-[11px] text-slate-400 font-normal truncate">
+            <span className="flex-1 text-[11px] text-slate-400 font-normal truncate md:inline lg:hidden xl:inline">
               Search transactions...
             </span>
-            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-medium text-slate-500 shadow-2xs">
+            <kbd className="hidden 2xl:inline-block px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-medium text-slate-500 shadow-2xs shrink-0">
               Ctrl + K
             </kbd>
           </div>
 
-          {/* Notification Bell with indicator dot */}
+          {/* Notification Bell with unread badge */}
           <button
             onClick={onOpenNotifications}
-            className="relative p-2 rounded-full hover:bg-purple-50 text-slate-700 transition-colors"
+            className="relative p-2 rounded-full hover:bg-purple-50 text-slate-700 transition-colors shrink-0"
             title="Notifications"
           >
             <Bell className="w-4 h-4 text-slate-700" />
-            <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#7C3AED]" />
+            {unreadCount > 0 ? (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center">
+                {unreadCount > 9 ? '9+' : unreadCount}
+              </span>
+            ) : (
+              <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#7C3AED]" />
+            )}
           </button>
 
           {/* User Profile Pill */}
           <div
             onClick={() => navigate('/profile')}
-            className="flex items-center gap-2.5 pl-1 pr-2 py-1 rounded-full hover:bg-purple-50/80 cursor-pointer transition-colors"
+            className="flex items-center gap-2 pl-1 pr-1.5 sm:pr-2.5 py-1 rounded-full hover:bg-purple-50/80 cursor-pointer transition-colors min-w-0 max-w-[180px] shrink-0"
           >
             <div className="w-8 h-8 rounded-full bg-[#7C3AED] text-white font-bold text-xs flex items-center justify-center shadow-xs shrink-0">
               {initial}
             </div>
-            <div className="text-left hidden sm:block">
-              <p className="text-xs font-bold text-slate-900 leading-tight truncate max-w-[120px]">
+            <div className="text-left hidden sm:block min-w-0">
+              <p className="text-xs font-bold text-slate-900 leading-tight truncate max-w-[110px]">
                 {displayName}
               </p>
               {displayPhone && (
-                <p className="text-[10px] text-slate-400 font-medium leading-tight mt-0.5">
+                <p className="text-[10px] text-slate-400 font-medium leading-tight mt-0.5 truncate max-w-[110px]">
                   {displayPhone}
                 </p>
               )}
             </div>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block" />
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block shrink-0" />
           </div>
         </div>
       </div>

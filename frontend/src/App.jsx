@@ -105,6 +105,26 @@ const AppLayout = ({ children, activeModule }) => {
     }
   };
 
+  const handleAcceptInvitationFromDrawer = async (invitationId) => {
+    try {
+      await api.acceptFamilyInvitation(invitationId);
+      await fetchNotifications();
+      navigate('/family');
+      setShowNotifications(false);
+    } catch (e) {
+      alert(e.message || 'Failed to accept invitation.');
+    }
+  };
+
+  const handleRejectInvitationFromDrawer = async (invitationId) => {
+    try {
+      await api.rejectFamilyInvitation(invitationId);
+      await fetchNotifications();
+    } catch (e) {
+      alert(e.message || 'Failed to reject invitation.');
+    }
+  };
+
   // Close mobile sidebar on route change
   useEffect(() => {
     setIsMobileSidebarOpen(false);
@@ -164,6 +184,9 @@ const AppLayout = ({ children, activeModule }) => {
         onMarkRead={handleMarkRead}
         onMarkAllRead={handleMarkAllRead}
         onNavigateToRecurring={() => navigate('/recurring')}
+        onNavigateToFamily={() => navigate('/family')}
+        onAcceptInvitation={handleAcceptInvitationFromDrawer}
+        onRejectInvitation={handleRejectInvitationFromDrawer}
       />
 
       {/* Module "How to Use" Guidance Modal */}

@@ -90,22 +90,22 @@ export const ProfilePage = () => {
       )}
 
       {/* Main Profile Details Card */}
-      <div className="bg-white rounded-3xl border border-brand-100 shadow-purple-sm p-6 sm:p-8">
+      <div className="bg-white rounded-3xl border border-brand-100 shadow-purple-sm p-5 sm:p-8 overflow-hidden">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 border-b border-slate-100 gap-4">
-          <div className="flex items-center gap-4">
-            <div className="w-16 h-16 rounded-3xl bg-gradient-to-tr from-brand-700 via-brand-600 to-brand-400 text-white font-extrabold text-2xl flex items-center justify-center shadow-purple-md">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-3xl bg-gradient-to-tr from-brand-700 via-brand-600 to-brand-400 text-white font-extrabold text-2xl flex items-center justify-center shadow-purple-md shrink-0">
               {user?.name ? user.name.charAt(0).toUpperCase() : 'U'}
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-xl font-bold text-slate-900">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg sm:text-xl font-bold text-slate-900 truncate max-w-full">
                   {user?.name || 'Customer'}
                 </h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 flex items-center gap-1">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 flex items-center gap-1 shrink-0">
                   <ShieldCheck className="w-3 h-3" /> Verified
                 </span>
               </div>
-              <p className="text-xs text-slate-500 font-medium mt-0.5">
+              <p className="text-xs text-slate-500 font-medium mt-0.5 truncate">
                 Primary Account Holder
               </p>
             </div>
@@ -137,62 +137,62 @@ export const ProfilePage = () => {
 
         {/* Form or Display View */}
         {!isEditing ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 pt-6">
             {/* Field 1: Customer Name */}
-            <div className="p-4 rounded-2xl bg-brand-50/40 border border-brand-100 flex items-start gap-3">
+            <div className="p-4 rounded-2xl bg-brand-50/40 border border-brand-100 flex items-start gap-3 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-brand-100 text-brand-700 flex items-center justify-center shrink-0">
                 <User className="w-4 h-4" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   Customer Name
                 </span>
-                <p className="text-sm font-bold text-slate-800 mt-0.5">
+                <p className="text-sm font-bold text-slate-800 mt-0.5 break-words">
                   {user?.name || 'Not provided'}
                 </p>
               </div>
             </div>
 
             {/* Field 2: Phone Number */}
-            <div className="p-4 rounded-2xl bg-brand-50/40 border border-brand-100 flex items-start gap-3">
+            <div className="p-4 rounded-2xl bg-brand-50/40 border border-brand-100 flex items-start gap-3 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-brand-100 text-brand-700 flex items-center justify-center shrink-0">
                 <Phone className="w-4 h-4" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   Mobile Number (Auth ID)
                 </span>
-                <p className="text-sm font-bold text-slate-800 mt-0.5">
+                <p className="text-sm font-bold text-slate-800 mt-0.5 break-all">
                   +91 {user?.phoneNumber}
                 </p>
               </div>
             </div>
 
             {/* Field 3: Bank Name */}
-            <div className="p-4 rounded-2xl bg-brand-50/40 border border-brand-100 flex items-start gap-3">
+            <div className="p-4 rounded-2xl bg-brand-50/40 border border-brand-100 flex items-start gap-3 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-brand-100 text-brand-700 flex items-center justify-center shrink-0">
                 <Landmark className="w-4 h-4" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   Primary Bank Name
                 </span>
-                <p className="text-sm font-bold text-slate-800 mt-0.5">
+                <p className="text-sm font-bold text-slate-800 mt-0.5 break-words">
                   {user?.bankName || 'Not configured'}
                 </p>
               </div>
             </div>
 
             {/* Field 4: Bank Account Number */}
-            <div className="p-4 rounded-2xl bg-brand-50/40 border border-brand-100 flex items-start gap-3">
+            <div className="p-4 rounded-2xl bg-brand-50/40 border border-brand-100 flex items-start gap-3 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-brand-100 text-brand-700 flex items-center justify-center shrink-0">
                 <CreditCard className="w-4 h-4" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   Bank Account Number
                 </span>
-                <p className="text-sm font-bold font-mono text-slate-800 mt-0.5">
+                <p className="text-sm font-bold font-mono text-slate-800 mt-0.5 break-all">
                   {user?.accountNumber || 'Not configured'}
                 </p>
               </div>
@@ -307,12 +307,12 @@ export const ProfilePage = () => {
       </div>
 
       {/* Security & Logout Card */}
-      <div className="bg-white rounded-3xl border border-brand-100 shadow-purple-sm p-6 sm:p-8 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center font-bold">
+      <div className="bg-white rounded-3xl border border-brand-100 shadow-purple-sm p-5 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center font-bold shrink-0">
             <Lock className="w-5 h-5" />
           </div>
-          <div>
+          <div className="min-w-0">
             <h4 className="text-xs font-bold text-slate-800">Session & Security</h4>
             <p className="text-[11px] text-slate-400">Signed in securely via OTP authentication</p>
           </div>
@@ -320,7 +320,7 @@ export const ProfilePage = () => {
 
         <button
           onClick={logout}
-          className="px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition-colors flex items-center gap-1.5"
+          className="px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shrink-0"
         >
           <LogOut className="w-3.5 h-3.5" />
           <span>Log Out</span>

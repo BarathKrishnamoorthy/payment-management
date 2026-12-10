@@ -3,6 +3,7 @@ const User = require('../models/User');
 const generateToken = require('../utils/generateToken');
 const { sendRealOtp, verifyTwilioVerifyOtp } = require('../services/smsService');
 const fallbackStore = require('../utils/fallbackStore');
+const { linkUserToFamiliesOnLogin, resolveFamilyContext } = require('../utils/familyAuth');
 
 const isDbReady = () => mongoose.connection.readyState === 1;
 
@@ -124,8 +125,8 @@ const verifyOtp = async (req, res) => {
         user.isOnboarded = true;
       }
       await user.save();
-      fallbackStore.cacheUser(user);
-
+      await linkUserToFamiliesOnLogin(user);
+      const famCtx = await resolveFamilyContext(user);
       fallbackStore.cacheUser(user);
       const token = generateToken(user._id);
 
@@ -139,10 +140,18 @@ const verifyOtp = async (req, res) => {
           id: user._id,
           phoneNumber: user.phoneNumber,
           name: user.name,
+          email: user.email,
+          avatar: user.avatar,
           bankName: user.bankName,
           accountNumber: user.accountNumber,
           isOnboarded: true,
           tutorialStatus: user.tutorialStatus,
+          familyContext: famCtx.workspace ? {
+            familyId: famCtx.workspace._id,
+            familyName: famCtx.workspace.name,
+            role: famCtx.role,
+            isHeadOfFamily: famCtx.isHead,
+          } : null,
         },
         isDbConnected: true,
       });
@@ -211,10 +220,19 @@ const getMe = async (req, res) => {
       }
 
       if (user) {
+        await linkUserToFamiliesOnLogin(user);
+        const famCtx = await resolveFamilyContext(user);
         fallbackStore.cacheUser(user);
+        const userObj = user.toObject ? user.toObject() : { ...user };
+        userObj.familyContext = famCtx.workspace ? {
+          familyId: famCtx.workspace._id,
+          familyName: famCtx.workspace.name,
+          role: famCtx.role,
+          isHeadOfFamily: famCtx.isHead,
+        } : null;
         return res.status(200).json({
           success: true,
-          user,
+          user: userObj,
           isDbConnected: true,
         });
       }
@@ -265,6 +283,8 @@ const firebaseLogin = async (req, res) => {
         await user.save();
       }
 
+      await linkUserToFamiliesOnLogin(user);
+      const famCtx = await resolveFamilyContext(user);
       fallbackStore.cacheUser(user);
       const token = generateToken(user._id);
 
@@ -278,10 +298,18 @@ const firebaseLogin = async (req, res) => {
           id: user._id,
           phoneNumber: user.phoneNumber,
           name: user.name,
+          email: user.email,
+          avatar: user.avatar,
           bankName: user.bankName,
           accountNumber: user.accountNumber,
           isOnboarded: true,
           tutorialStatus: user.tutorialStatus,
+          familyContext: famCtx.workspace ? {
+            familyId: famCtx.workspace._id,
+            familyName: famCtx.workspace.name,
+            role: famCtx.role,
+            isHeadOfFamily: famCtx.isHead,
+          } : null,
         },
         isDbConnected: true,
       });

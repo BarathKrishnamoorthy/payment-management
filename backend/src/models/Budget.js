@@ -13,6 +13,12 @@ const budgetSchema = new mongoose.Schema(
       default: 'personal',
       index: true,
     },
+    familyId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Workspace',
+      default: null,
+      index: true,
+    },
     category: {
       type: String,
       required: true,
@@ -57,6 +63,7 @@ const budgetSchema = new mongoose.Schema(
 );
 
 budgetSchema.index({ user: 1, workspaceId: 1, month: 1, year: 1 });
+budgetSchema.index({ familyId: 1, status: 1, month: 1, year: 1 });
 
 module.exports = mongoose.model('Budget', budgetSchema);
 

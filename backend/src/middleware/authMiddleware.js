@@ -58,11 +58,19 @@ const protect = async (req, res, next) => {
         } catch (e) {
           console.warn('[AuthMiddleware] DB user query error:', e.message);
         }
-      }
 
-      // Fallback store lookup
-      if (!req.user) {
-        req.user = fallbackStore.getUserById(rawId);
+        if (!req.user) {
+          return res.status(401).json({ success: false, message: 'Not authorized, user account not found.' });
+        }
+      } else {
+        // Fallback store lookup only when DB is offline
+        req.user = fallbackStore.getUserByIdExact
+          ? fallbackStore.getUserByIdExact(rawId)
+          : fallbackStore.getUserById(rawId);
+
+        if (!req.user) {
+          return res.status(401).json({ success: false, message: 'Not authorized, user session not found.' });
+        }
       }
 
       if (req.user) {

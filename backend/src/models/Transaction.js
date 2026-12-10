@@ -13,6 +13,22 @@ const transactionSchema = new mongoose.Schema(
       default: 'personal',
       index: true,
     },
+    familyId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Workspace',
+      default: null,
+      index: true,
+    },
+    title: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    paymentMethod: {
+      type: String,
+      trim: true,
+      default: 'UPI',
+    },
     accountId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Account',
@@ -104,5 +120,7 @@ const transactionSchema = new mongoose.Schema(
 transactionSchema.index({ user: 1, date: -1 });
 transactionSchema.index({ user: 1, type: 1 });
 transactionSchema.index({ workspaceId: 1, date: -1 });
+transactionSchema.index({ familyId: 1, date: -1 });
+transactionSchema.index({ familyId: 1, user: 1, date: -1 });
 
 module.exports = mongoose.model('Transaction', transactionSchema);

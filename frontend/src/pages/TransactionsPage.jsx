@@ -18,7 +18,12 @@ import {
   TrendingDown,
   Calendar,
   Sparkles,
-  ExternalLink
+  ExternalLink,
+  Lock,
+  Users,
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -34,12 +39,19 @@ export const TransactionsPage = ({ initialType = null }) => {
   const [summary, setSummary] = useState({ totalCredit: 0, totalDebit: 0, netBalance: 0 });
   const [loading, setLoading] = useState(true);
 
-  // Filters
+  // Filters & Family Scope
+  const [scope, setScope] = useState('personal'); // 'personal' | 'family'
+  const [familyContext, setFamilyContext] = useState(null); // { familyId, familyName, isHead, members }
+  const [memberFilter, setMemberFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState(queryType || 'all');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [search, setSearch] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [sortBy, setSortBy] = useState('date');
+  const [sortOrder, setSortOrder] = useState('desc');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ total: 0, page: 1, totalPages: 1, limit: 20 });
 
   // Modals state
   const [showAddModal, setShowAddModal] = useState(!!queryType);
@@ -56,6 +68,8 @@ export const TransactionsPage = ({ initialType = null }) => {
   const [formAmount, setFormAmount] = useState('');
   const [formDate, setFormDate] = useState(new Date().toISOString().split('T')[0]);
   const [formCategory, setFormCategory] = useState('General Expense');
+  const [formTitle, setFormTitle] = useState('');
+  const [formPaymentMethod, setFormPaymentMethod] = useState('UPI');
   const [formReason, setFormReason] = useState('');
   const [formRefNumber, setFormRefNumber] = useState('');
   const [formFile, setFormFile] = useState(null);
@@ -92,11 +106,40 @@ export const TransactionsPage = ({ initialType = null }) => {
 
   const getCustomerKey = () => (user?.phoneNumber || '').replace(/[^0-9]/g, '').slice(-10) || user?._id || user?.id || 'customer';
 
+  // Fetch family context once to determine Head of Family visibility
+  useEffect(() => {
+    api.getWorkspaces()
+      .then((res) => {
+        if (res && res.success) {
+          const fam = (res.workspaces || []).find((w) => w.type === 'family' && w.isHeadOfFamily);
+          if (fam) {
+            setFamilyContext({
+              familyId: fam._id,
+              familyName: fam.name,
+              isHead: true,
+              members: fam.members || [],
+            });
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   // Fetch transactions
   const fetchTransactions = async () => {
     try {
       setLoading(true);
-      const params = {};
+      const params = {
+        page,
+        limit: 15,
+        sortBy,
+        sortOrder,
+      };
+      if (scope === 'family' && familyContext?.isHead) {
+        params.scope = 'family';
+        params.familyId = familyContext.familyId;
+        if (memberFilter && memberFilter !== 'all') params.memberId = memberFilter;
+      }
       if (typeFilter && typeFilter !== 'all') params.type = typeFilter;
       if (categoryFilter && categoryFilter !== 'All') params.category = categoryFilter;
       if (search) params.search = search;
@@ -107,11 +150,14 @@ export const TransactionsPage = ({ initialType = null }) => {
       const key = getCustomerKey();
 
       if (res.success && Array.isArray(res.transactions)) {
-        if (res.transactions.length > 0) {
+        if (res.pagination) setPagination(res.pagination);
+        if (res.transactions.length > 0 || scope === 'family') {
           setTransactions(res.transactions);
           if (res.summary) setSummary(res.summary);
-          localStorage.setItem(`rb_txns_${key}`, JSON.stringify(res.transactions));
-          if (res.summary) localStorage.setItem(`rb_txns_sum_${key}`, JSON.stringify(res.summary));
+          if (scope === 'personal') {
+            localStorage.setItem(`rb_txns_${key}`, JSON.stringify(res.transactions));
+            if (res.summary) localStorage.setItem(`rb_txns_sum_${key}`, JSON.stringify(res.summary));
+          }
         } else {
           // If server returned 0 records and no filters were applied, check if we have local cache
           const isFilterActive = (typeFilter && typeFilter !== 'all') || (categoryFilter && categoryFilter !== 'All') || search || startDate || endDate;
@@ -123,17 +169,6 @@ export const TransactionsPage = ({ initialType = null }) => {
                 setTransactions(parsed);
                 const cachedSum = localStorage.getItem(`rb_txns_sum_${key}`);
                 if (cachedSum) setSummary(JSON.parse(cachedSum));
-                // Auto-sync cached transactions back to server if server was cold-started
-                parsed.forEach((t) => {
-                  api.createTransaction({
-                    type: t.type,
-                    amount: t.amount,
-                    date: t.date,
-                    category: t.category,
-                    reason: t.reason,
-                    referenceNumber: t.referenceNumber,
-                  }).catch(() => {});
-                });
                 return;
               }
             } catch (e) {}
@@ -146,7 +181,7 @@ export const TransactionsPage = ({ initialType = null }) => {
       console.error('Fetch transactions error:', err);
       const key = getCustomerKey();
       const cached = localStorage.getItem(`rb_txns_${key}`);
-      if (cached) {
+      if (cached && scope === 'personal') {
         try {
           setTransactions(JSON.parse(cached));
           const cachedSum = localStorage.getItem(`rb_txns_sum_${key}`);
@@ -160,7 +195,7 @@ export const TransactionsPage = ({ initialType = null }) => {
 
   useEffect(() => {
     fetchTransactions();
-  }, [typeFilter, categoryFilter, search, startDate, endDate]);
+  }, [scope, memberFilter, typeFilter, categoryFilter, search, startDate, endDate, sortBy, sortOrder, page]);
 
   // First-time walkthrough trigger
   useEffect(() => {
@@ -186,6 +221,8 @@ export const TransactionsPage = ({ initialType = null }) => {
     setFormAmount('');
     setFormDate(new Date().toISOString().split('T')[0]);
     setFormCategory('General Expense');
+    setFormTitle('');
+    setFormPaymentMethod('UPI');
     setFormReason('');
     setFormRefNumber('');
     setFormFile(null);
@@ -202,6 +239,7 @@ export const TransactionsPage = ({ initialType = null }) => {
   };
 
   const handleOpenEdit = (txn) => {
+    if (txn.isReadOnly) return;
     setSelectedTxn(txn);
     setIsEditing(true);
     setFormType(txn.type);
@@ -217,6 +255,8 @@ export const TransactionsPage = ({ initialType = null }) => {
     }
     setFormDate(formattedDate);
     setFormCategory(txn.category || 'General Expense');
+    setFormTitle(txn.title || txn.reason || '');
+    setFormPaymentMethod(txn.paymentMethod || 'UPI');
     setFormReason(txn.reason || '');
     setFormRefNumber(txn.referenceNumber || '');
     setFormFile(null);
@@ -239,6 +279,8 @@ export const TransactionsPage = ({ initialType = null }) => {
       formData.append('amount', formAmount);
       formData.append('date', formDate);
       formData.append('category', formCategory);
+      formData.append('title', formTitle || formReason || formCategory);
+      formData.append('paymentMethod', formPaymentMethod);
       formData.append('reason', formReason);
       formData.append('referenceNumber', formRefNumber);
       if (formFile) {
@@ -415,6 +457,43 @@ export const TransactionsPage = ({ initialType = null }) => {
         </div>
       </div>
 
+      {/* Head of Family Scope Switcher */}
+      {familyContext?.isHead && (
+        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-purple-50 to-white border border-purple-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-brand-600 text-white flex items-center justify-center shrink-0">
+              <Users className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-extrabold text-slate-900">
+                Head of Family Ledger View ({familyContext.familyName})
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Switch to All Family Records to inspect all members’ income & expenses (read-only for other members).
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => { setScope('personal'); setMemberFilter('all'); setPage(1); }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                scope === 'personal' ? 'bg-brand-600 text-white shadow-sm' : 'bg-white border border-slate-200 text-slate-600'
+              }`}
+            >
+              My Personal Records
+            </button>
+            <button
+              onClick={() => { setScope('family'); setPage(1); }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                scope === 'family' ? 'bg-brand-600 text-white shadow-sm' : 'bg-white border border-slate-200 text-slate-600'
+              }`}
+            >
+              All Family Records
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Quick Summary Pill Banner */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="p-4 rounded-2xl bg-white border border-brand-100 shadow-sm flex items-center justify-between">
@@ -535,11 +614,11 @@ export const TransactionsPage = ({ initialType = null }) => {
             />
           </div>
 
-          <div className="flex items-center gap-1.5 text-slate-500 ml-auto">
+          <div className="flex items-center gap-1.5 text-slate-500">
             <span>Category:</span>
             <select
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
+              onChange={(e) => { setCategoryFilter(e.target.value); setPage(1); }}
               className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 text-xs"
             >
               <option value="All">All Categories</option>
@@ -549,7 +628,45 @@ export const TransactionsPage = ({ initialType = null }) => {
             </select>
           </div>
 
-          {(startDate || endDate || search || categoryFilter !== 'All' || typeFilter !== 'all') && (
+          {scope === 'family' && familyContext?.members && (
+            <div className="flex items-center gap-1.5 text-slate-500">
+              <span>Member:</span>
+              <select
+                value={memberFilter}
+                onChange={(e) => { setMemberFilter(e.target.value); setPage(1); }}
+                className="px-2.5 py-1 rounded-lg border border-purple-200 text-brand-700 font-semibold text-xs bg-purple-50/40"
+              >
+                <option value="all">All Members</option>
+                {familyContext.members.map((m) => (
+                  <option key={m._id} value={m._id}>
+                    {m.fullName || m.name} ({m.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5 text-slate-500 ml-auto">
+            <ArrowUpDown className="w-3.5 h-3.5 text-brand-600" />
+            <select
+              value={`${sortBy}:${sortOrder}`}
+              onChange={(e) => {
+                const [sb, so] = e.target.value.split(':');
+                setSortBy(sb);
+                setSortOrder(so);
+                setPage(1);
+              }}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 text-xs"
+            >
+              <option value="date:desc">Newest First</option>
+              <option value="date:asc">Oldest First</option>
+              <option value="amount:desc">Highest Amount</option>
+              <option value="amount:asc">Lowest Amount</option>
+              <option value="category:asc">Category (A-Z)</option>
+            </select>
+          </div>
+
+          {(startDate || endDate || search || categoryFilter !== 'All' || typeFilter !== 'all' || memberFilter !== 'all') && (
             <button
               onClick={() => {
                 setStartDate('');
@@ -557,6 +674,8 @@ export const TransactionsPage = ({ initialType = null }) => {
                 setSearch('');
                 setCategoryFilter('All');
                 setTypeFilter('all');
+                setMemberFilter('all');
+                setPage(1);
               }}
               className="text-xs text-brand-600 hover:underline font-semibold"
             >
@@ -566,16 +685,89 @@ export const TransactionsPage = ({ initialType = null }) => {
         </div>
       </div>
 
-      {/* Transactions Table */}
+      {/* Transactions Table (Desktop md+ & Mobile Cards < md) */}
       <div id="txn-table" className="bg-white rounded-3xl border border-brand-100 shadow-purple-sm overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile Card View */}
+        <div className="md:hidden divide-y divide-slate-100">
+          {loading ? (
+            <div className="py-12 text-center text-xs text-slate-400">Loading transactions...</div>
+          ) : transactions.length === 0 ? (
+            <div className="py-14 px-4 text-center text-xs text-slate-400">
+              <Paperclip className="w-8 h-8 mx-auto text-slate-200 mb-2" />
+              <p className="font-semibold text-slate-600">No transaction records found</p>
+            </div>
+          ) : (
+            transactions.map((txn) => {
+              const isCredit = txn.type === 'credit';
+              return (
+                <div key={txn._id} className="p-4 space-y-2 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${isCredit ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                          {isCredit ? 'Income' : 'Expense'}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-brand-50 text-brand-700 text-[10px] font-semibold">
+                          {txn.category || 'General'}
+                        </span>
+                        {scope === 'family' && txn.memberName && (
+                          <span className="text-[10px] font-bold text-slate-700">• {txn.memberName}</span>
+                        )}
+                      </div>
+                      <p className="font-bold text-slate-900 mt-1 truncate">{txn.title || txn.reason || txn.category}</p>
+                      <p className="text-[11px] text-slate-400">
+                        {new Date(txn.date).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })} • {txn.paymentMethod || 'UPI'}
+                      </p>
+                    </div>
+                    <span className={`text-sm font-black shrink-0 ${isCredit ? 'text-emerald-600' : 'text-slate-900'}`}>
+                      {isCredit ? '+' : '-'}{formatCurrency(txn.amount)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      onClick={() => { setSelectedTxn(txn); setShowViewModal(true); }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-50 text-slate-600 font-semibold text-[11px]"
+                    >
+                      View
+                    </button>
+                    {!txn.isReadOnly ? (
+                      <>
+                        <button
+                          onClick={() => handleOpenEdit(txn)}
+                          className="px-2.5 py-1 rounded-lg bg-purple-50 text-brand-700 font-semibold text-[11px]"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          onClick={() => handleDeleteTransaction(txn._id)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-600 font-semibold text-[11px]"
+                        >
+                          Delete
+                        </button>
+                      </>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold">
+                        <Lock className="w-2.5 h-2.5" /> Read-Only
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Table View */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-brand-50/80 border-b border-brand-100 text-[11px] font-bold text-brand-900 uppercase tracking-wider">
                 <th className="py-3 px-4">Date</th>
                 <th className="py-3 px-4">Type</th>
-                <th className="py-3 px-4">Description / Reason</th>
+                {scope === 'family' && <th className="py-3 px-4">Member</th>}
+                <th className="py-3 px-4">Title / Description</th>
                 <th className="py-3 px-4">Category</th>
+                <th className="py-3 px-4">Method</th>
                 <th className="py-3 px-4">Ref Number</th>
                 <th className="py-3 px-4 text-right">Amount</th>
                 <th className="py-3 px-4 text-center">Receipt</th>
@@ -585,13 +777,13 @@ export const TransactionsPage = ({ initialType = null }) => {
             <tbody className="divide-y divide-slate-100 text-xs">
               {loading ? (
                 <tr>
-                  <td colSpan="8" className="py-12 text-center text-slate-400">
+                  <td colSpan={scope === 'family' ? 10 : 9} className="py-12 text-center text-slate-400">
                     Loading transactions...
                   </td>
                 </tr>
               ) : transactions.length === 0 ? (
                 <tr>
-                  <td colSpan="8" className="py-16 text-center text-slate-400">
+                  <td colSpan={scope === 'family' ? 10 : 9} className="py-16 text-center text-slate-400">
                     <Paperclip className="w-10 h-10 mx-auto text-slate-200 mb-2 stroke-[1.5]" />
                     <p className="font-semibold text-slate-600">No transaction records found</p>
                     <p className="text-[11px] text-slate-400 mt-1">
@@ -626,11 +818,26 @@ export const TransactionsPage = ({ initialType = null }) => {
                         </span>
                       </td>
 
+                      {/* Member Name (Family Scope) */}
+                      {scope === 'family' && (
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <span className="font-bold text-slate-800">{txn.memberName || 'Member'}</span>
+                          {txn.isReadOnly && (
+                            <span className="ml-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[9px] font-bold">
+                              <Lock className="w-2.5 h-2.5" /> Read-Only
+                            </span>
+                          )}
+                        </td>
+                      )}
+
                       {/* Reason / Description */}
                       <td className="py-3.5 px-4 max-w-xs">
                         <p className="font-semibold text-slate-900 truncate">
-                          {txn.reason || txn.category}
+                          {txn.title || txn.reason || txn.category}
                         </p>
+                        {txn.reason && txn.title && txn.reason !== txn.title && (
+                          <p className="text-[11px] text-slate-500 truncate">{txn.reason}</p>
+                        )}
                         {txn.source && txn.source !== 'manual' && (
                           <span className="text-[10px] text-slate-400 italic">
                             via {txn.source === 'bank_import' ? 'Bank Statement' : 'Recurring Auto-Pay'}
@@ -643,6 +850,11 @@ export const TransactionsPage = ({ initialType = null }) => {
                         <span className="px-2 py-0.5 rounded-lg bg-brand-50 text-brand-700 font-medium text-[11px] border border-brand-100">
                           {txn.category || 'General'}
                         </span>
+                      </td>
+
+                      {/* Payment Method */}
+                      <td className="py-3.5 px-4 whitespace-nowrap text-[11px] font-semibold text-slate-600">
+                        {txn.paymentMethod || 'UPI'}
                       </td>
 
                       {/* Ref Number */}
@@ -689,20 +901,31 @@ export const TransactionsPage = ({ initialType = null }) => {
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            onClick={() => handleOpenEdit(txn)}
-                            className="p-1 rounded-lg text-slate-400 hover:text-brand-700 hover:bg-brand-50 transition-colors"
-                            title="Edit"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteTransaction(txn._id)}
-                            className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {!txn.isReadOnly ? (
+                            <>
+                              <button
+                                onClick={() => handleOpenEdit(txn)}
+                                className="p-1 rounded-lg text-slate-400 hover:text-brand-700 hover:bg-brand-50 transition-colors"
+                                title="Edit"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => handleDeleteTransaction(txn._id)}
+                                className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                                title="Delete"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 text-[10px] font-bold"
+                              title="Head of Family read-only access"
+                            >
+                              <Lock className="w-3 h-3" />
+                            </span>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -712,12 +935,38 @@ export const TransactionsPage = ({ initialType = null }) => {
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Controls */}
+        {pagination.totalPages > 1 && (
+          <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between text-xs">
+            <span className="text-slate-500">
+              Page <strong className="text-slate-800">{pagination.page}</strong> of{' '}
+              <strong className="text-slate-800">{pagination.totalPages}</strong> ({pagination.total} records)
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-1 font-semibold"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" /> Prev
+              </button>
+              <button
+                disabled={page >= pagination.totalPages}
+                onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-1 font-semibold"
+              >
+                Next <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Modal 1: Add / Edit Transaction */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-2xl border border-brand-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-brand-200 max-w-lg w-full max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
             {/* Modal Header */}
             <div className="bg-gradient-to-r from-brand-700 via-brand-600 to-brand-800 p-5 text-white flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -827,20 +1076,56 @@ export const TransactionsPage = ({ initialType = null }) => {
                 </div>
               </div>
 
-              {/* Category */}
+              {/* Category & Payment Method */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Category
+                  </label>
+                  <select
+                    value={formCategory}
+                    onChange={(e) => setFormCategory(e.target.value)}
+                    className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500 text-slate-900"
+                  >
+                    {categoriesList.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Payment Method
+                  </label>
+                  <select
+                    value={formPaymentMethod}
+                    onChange={(e) => setFormPaymentMethod(e.target.value)}
+                    className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500 text-slate-900"
+                  >
+                    <option value="UPI">UPI</option>
+                    <option value="Cash">Cash</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="Debit Card">Debit Card</option>
+                    <option value="Credit Card">Credit Card</option>
+                    <option value="Net Banking">Net Banking</option>
+                    <option value="Cheque">Cheque</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Title */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                  Category
+                  Title (Optional)
                 </label>
-                <select
-                  value={formCategory}
-                  onChange={(e) => setFormCategory(e.target.value)}
-                  className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500 text-slate-900"
-                >
-                  {categoriesList.map((cat) => (
-                    <option key={cat} value={cat}>{cat}</option>
-                  ))}
-                </select>
+                <input
+                  type="text"
+                  value={formTitle}
+                  onChange={(e) => setFormTitle(e.target.value)}
+                  placeholder="e.g. Monthly Salary, Apartment Rent, Groceries"
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500 text-slate-900"
+                />
               </div>
 
               {/* Reason (Optional) */}
@@ -924,8 +1209,8 @@ export const TransactionsPage = ({ initialType = null }) => {
 
       {/* Modal 2: Import Bank Statement */}
       {showImportModal && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-2xl border border-brand-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-brand-200 max-w-lg w-full max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
             {/* Header */}
             <div className="bg-gradient-to-r from-brand-700 via-brand-600 to-brand-800 p-5 text-white flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -1032,8 +1317,8 @@ export const TransactionsPage = ({ initialType = null }) => {
 
       {/* Modal 3: View Transaction Details */}
       {showViewModal && selectedTxn && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-2xl border border-brand-200 max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-brand-200 max-w-md w-full max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
             <div className="bg-gradient-to-r from-brand-700 via-brand-600 to-brand-800 p-5 text-white flex items-center justify-between">
               <h3 className="text-base font-bold text-white">Transaction Details</h3>
               <button

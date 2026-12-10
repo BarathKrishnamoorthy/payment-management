@@ -3,6 +3,12 @@ const Budget = require('../models/Budget');
 const SavingsGoal = require('../models/SavingsGoal');
 const Transaction = require('../models/Transaction');
 const fallbackStore = require('../utils/fallbackStore');
+const {
+  resolveFamilyContext,
+  getActiveFamilyIdForUser,
+  getFamilyMemberMaps,
+  buildFamilyRecordScopeQuery,
+} = require('../utils/familyAuth');
 
 const isDbReady = () => mongoose.connection.readyState === 1;
 
@@ -13,7 +19,7 @@ const getBudgets = async (req, res) => {
   try {
     const rawUserId = req.user ? req.user._id : 'demo-user-id';
     const userId = mongoose.Types.ObjectId.isValid(rawUserId) ? new mongoose.Types.ObjectId(rawUserId) : rawUserId;
-    const workspaceId = req.query.workspaceId || 'personal';
+    const { workspaceId = 'personal', scope = 'personal', familyId, memberId, month, year, period } = req.query;
 
     if (!isDbReady()) {
       const budgets = fallbackStore.getBudgets(rawUserId, workspaceId);
@@ -21,70 +27,235 @@ const getBudgets = async (req, res) => {
     }
 
     const now = new Date();
-    const currentMonth = now.getMonth() + 1;
-    const currentYear = now.getFullYear();
+    const targetMonth = Number(month) || now.getMonth() + 1;
+    const targetYear = Number(year) || now.getFullYear();
 
-    const budgets = await Budget.find({
-      user: userId,
-      workspaceId,
-      status: 'active',
-      month: currentMonth,
-      year: currentYear,
-    });
+    let budgetQuery;
+    let memberByUserId = new Map();
+    let isFamilyScope = false;
 
-    // Calculate actual spending for each category in current month
-    const startOfMonth = new Date(currentYear, currentMonth - 1, 1);
-    const endOfMonth = new Date(currentYear, currentMonth, 0, 23, 59, 59, 999);
+    if (scope === 'family' || familyId) {
+      const ctx = await resolveFamilyContext(req.user, familyId || null);
+      if (!ctx.authorized) {
+        return res.status(ctx.status).json({ success: false, message: ctx.message });
+      }
+      if (!ctx.workspace) {
+        return res.status(404).json({ success: false, message: 'No active family workspace found.' });
+      }
+      if (!ctx.isHead) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied: Only the Head of Family can view all family members’ budgets.',
+        });
+      }
 
-    const actualSpendingAgg = await Transaction.aggregate([
-      {
-        $match: {
-          user: userId,
-          type: 'debit',
-          date: { $gte: startOfMonth, $lte: endOfMonth },
-        },
-      },
-      {
-        $group: {
-          _id: '$category',
-          spent: { $sum: '$amount' },
-        },
-      },
+      isFamilyScope = true;
+      const maps = getFamilyMemberMaps(ctx.members);
+      memberByUserId = maps.memberByUserId;
+
+      let targetUserId = null;
+      if (memberId && memberId !== 'all') {
+        const m = maps.memberById.get(String(memberId));
+        if (!m) return res.status(404).json({ success: false, message: 'Family member not found.' });
+        if (!m.userId) {
+          return res.status(200).json({
+            success: true,
+            scope: 'family',
+            budgets: [],
+            overview: { totalBudget: 0, totalSpent: 0, remaining: 0, percentage: 0 },
+            memberComparison: [],
+            categoryAnalysis: [],
+            isDbConnected: true,
+          });
+        }
+        targetUserId = m.userId;
+      }
+
+      const scopeFilter = buildFamilyRecordScopeQuery(ctx.workspace._id, maps.activeUserIds, targetUserId);
+      const periodFilter = period && ['monthly', 'yearly'].includes(period) ? { period } : {};
+      budgetQuery = {
+        $and: [
+          scopeFilter,
+          { status: 'active' },
+          periodFilter,
+          {
+            $or: [
+              { period: 'monthly', month: targetMonth, year: targetYear },
+              { period: 'yearly', year: targetYear },
+            ],
+          },
+        ],
+      };
+    } else {
+      budgetQuery = {
+        user: userId,
+        workspaceId,
+        status: 'active',
+        $or: [
+          { period: 'monthly', month: targetMonth, year: targetYear },
+          { period: 'yearly', year: targetYear },
+        ],
+      };
+    }
+
+    const budgets = await Budget.find(budgetQuery).sort({ createdAt: -1 });
+
+    // Calculate actual spending PER USER & CATEGORY (never mixing users' budgets or spending)
+    const distinctUserIds = Array.from(new Set(budgets.map((b) => String(b.user)))).map((id) =>
+      mongoose.Types.ObjectId.isValid(id) ? new mongoose.Types.ObjectId(id) : id
+    );
+
+    const startOfMonth = new Date(targetYear, targetMonth - 1, 1, 0, 0, 0, 0);
+    const endOfMonth = new Date(targetYear, targetMonth, 0, 23, 59, 59, 999);
+    const startOfYear = new Date(targetYear, 0, 1, 0, 0, 0, 0);
+    const endOfYear = new Date(targetYear, 11, 31, 23, 59, 59, 999);
+
+    const [monthlyAgg, yearlyAgg] = await Promise.all([
+      distinctUserIds.length > 0
+        ? Transaction.aggregate([
+            {
+              $match: {
+                user: { $in: distinctUserIds },
+                type: 'debit',
+                date: { $gte: startOfMonth, $lte: endOfMonth },
+              },
+            },
+            {
+              $group: {
+                _id: { user: '$user', category: '$category' },
+                spent: { $sum: '$amount' },
+              },
+            },
+          ])
+        : [],
+      distinctUserIds.length > 0
+        ? Transaction.aggregate([
+            {
+              $match: {
+                user: { $in: distinctUserIds },
+                type: 'debit',
+                date: { $gte: startOfYear, $lte: endOfYear },
+              },
+            },
+            {
+              $group: {
+                _id: { user: '$user', category: '$category' },
+                spent: { $sum: '$amount' },
+              },
+            },
+          ])
+        : [],
     ]);
 
-    const spendMap = {};
-    actualSpendingAgg.forEach((item) => {
-      spendMap[item._id] = item.spent;
+    const monthlySpendMap = {};
+    monthlyAgg.forEach((item) => {
+      monthlySpendMap[`${String(item._id.user)}::${item._id.category}`] = item.spent;
     });
 
+    const yearlySpendMap = {};
+    yearlyAgg.forEach((item) => {
+      yearlySpendMap[`${String(item._id.user)}::${item._id.category}`] = item.spent;
+    });
+
+    let totalBudget = 0;
+    let totalSpent = 0;
+    const memberCompMap = new Map();
+    const categoryAnalysisMap = new Map();
+
     const enrichedBudgets = budgets.map((b) => {
-      const spent = spendMap[b.category] || 0;
+      const uKey = String(b.user);
+      const mapKey = `${uKey}::${b.category}`;
+      const spent = (b.period === 'yearly' ? yearlySpendMap[mapKey] : monthlySpendMap[mapKey]) || 0;
       const remaining = Math.max(0, b.amount - spent);
       const percentage = b.amount > 0 ? Math.min(100, Math.round((spent / b.amount) * 100)) : 0;
-      const isNearLimit = percentage >= 80 && percentage < 100;
+      const isNearLimit = percentage >= 80 && spent <= b.amount;
       const isOverBudget = spent > b.amount;
+      const isOwner = uKey === String(rawUserId);
+      const mem = isFamilyScope ? memberByUserId.get(uKey) : null;
+      const memberName = mem ? mem.fullName : (isOwner ? (req.user?.name || 'You') : 'Family Member');
+
+      totalBudget += b.amount;
+      totalSpent += spent;
+
+      if (!memberCompMap.has(uKey)) {
+        memberCompMap.set(uKey, {
+          userId: uKey,
+          memberId: mem ? mem._id : null,
+          memberName,
+          totalBudget: 0,
+          totalSpent: 0,
+          remaining: 0,
+          percentage: 0,
+        });
+      }
+      const mc = memberCompMap.get(uKey);
+      mc.totalBudget += b.amount;
+      mc.totalSpent += spent;
+      mc.remaining = Math.max(0, mc.totalBudget - mc.totalSpent);
+      mc.percentage = mc.totalBudget > 0 ? Math.min(100, Math.round((mc.totalSpent / mc.totalBudget) * 100)) : 0;
+
+      if (!categoryAnalysisMap.has(b.category)) {
+        categoryAnalysisMap.set(b.category, {
+          category: b.category,
+          totalBudget: 0,
+          totalSpent: 0,
+          remaining: 0,
+          percentage: 0,
+        });
+      }
+      const ca = categoryAnalysisMap.get(b.category);
+      ca.totalBudget += b.amount;
+      ca.totalSpent += spent;
+      ca.remaining = Math.max(0, ca.totalBudget - ca.totalSpent);
+      ca.percentage = ca.totalBudget > 0 ? Math.min(100, Math.round((ca.totalSpent / ca.totalBudget) * 100)) : 0;
 
       return {
         ...b.toObject(),
+        name: b.name || `${b.category} Budget`,
         spent,
         remaining,
         percentage,
         isNearLimit,
         isOverBudget,
+        memberName,
+        memberRole: mem ? mem.role : undefined,
+        isOwner,
+        isReadOnly: !isOwner,
       };
     });
 
-    res.status(200).json({ success: true, budgets: enrichedBudgets, isDbConnected: true });
+    res.status(200).json({
+      success: true,
+      scope: isFamilyScope ? 'family' : 'personal',
+      budgets: enrichedBudgets,
+      overview: {
+        totalBudget,
+        totalSpent,
+        remaining: Math.max(0, totalBudget - totalSpent),
+        percentage: totalBudget > 0 ? Math.min(100, Math.round((totalSpent / totalBudget) * 100)) : 0,
+      },
+      memberComparison: Array.from(memberCompMap.values()),
+      categoryAnalysis: Array.from(categoryAnalysisMap.values()),
+      isDbConnected: true,
+    });
   } catch (err) {
     console.error('[Planning] getBudgets error:', err);
     res.status(500).json({ success: false, message: 'Server error retrieving budgets.' });
   }
 };
 
+// CREATE Budget (OWNER ONLY)
 const createBudget = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
-    const { category, amount, monthlyLimit, period, workspaceId } = req.body;
+    const { category, name, amount, monthlyLimit, period, workspaceId, month, year, user: bodyUser, memberId } = req.body;
+
+    if ((bodyUser && String(bodyUser) !== String(userId)) || memberId) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: You cannot create budgets for another family member.',
+      });
+    }
 
     const budgetAmount = Number(amount || monthlyLimit);
     if (!category || !budgetAmount || budgetAmount <= 0) {
@@ -92,48 +263,102 @@ const createBudget = async (req, res) => {
     }
 
     const now = new Date();
-    const month = now.getMonth() + 1;
-    const year = now.getFullYear();
+    const targetMonth = Number(month) || now.getMonth() + 1;
+    const targetYear = Number(year) || now.getFullYear();
+    const budgetPeriod = period === 'yearly' ? 'yearly' : 'monthly';
+    const budgetName = (name && name.trim()) ? name.trim() : `${category.trim()} Budget`;
 
     if (!isDbReady()) {
       const budget = fallbackStore.createBudget({
         user: userId,
         workspaceId: workspaceId || 'personal',
         category: category.trim(),
-        name: `${category.trim()} Budget`,
+        name: budgetName,
         amount: budgetAmount,
-        period: period || 'monthly',
-        month,
-        year,
+        period: budgetPeriod,
+        month: targetMonth,
+        year: targetYear,
       });
       return res.status(201).json({ success: true, budget, isDbConnected: false });
     }
 
-    // Upsert budget for current month & category
+    const familyId = await getActiveFamilyIdForUser(req.user);
+
     const budget = await Budget.findOneAndUpdate(
       {
         user: userId,
         workspaceId: workspaceId || 'personal',
         category: category.trim(),
-        month,
-        year,
+        period: budgetPeriod,
+        month: targetMonth,
+        year: targetYear,
       },
       {
-        name: `${category.trim()} Budget`,
+        familyId,
+        name: budgetName,
         amount: budgetAmount,
-        period: period || 'monthly',
+        period: budgetPeriod,
         status: 'active',
       },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
 
-    res.status(201).json({ success: true, budget, isDbConnected: true });
+    res.status(201).json({
+      success: true,
+      budget: { ...budget.toObject(), isOwner: true, isReadOnly: false },
+      isDbConnected: true,
+    });
   } catch (err) {
     console.error('[Planning] createBudget error:', err);
     res.status(500).json({ success: false, message: 'Server error creating budget.' });
   }
 };
 
+// UPDATE Budget (OWNER ONLY)
+const updateBudget = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const { id } = req.params;
+    const { category, name, amount, period } = req.body;
+
+    if (!isDbReady()) {
+      return res.status(400).json({ success: false, message: 'Database connection required.' });
+    }
+
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid budget ID.' });
+    }
+
+    const budget = await Budget.findById(id);
+    if (!budget) {
+      return res.status(404).json({ success: false, message: 'Budget not found.' });
+    }
+
+    if (String(budget.user) !== String(userId)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Read-only access: Head of Family cannot modify another member’s budget.',
+      });
+    }
+
+    if (category) budget.category = category.trim();
+    if (name !== undefined) budget.name = name.trim();
+    if (amount !== undefined && Number(amount) > 0) budget.amount = Number(amount);
+    if (period && ['monthly', 'yearly'].includes(period)) budget.period = period;
+
+    await budget.save();
+
+    res.status(200).json({
+      success: true,
+      message: 'Budget updated successfully.',
+      budget: { ...budget.toObject(), isOwner: true, isReadOnly: false },
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Error updating budget.' });
+  }
+};
+
+// DELETE Budget (OWNER ONLY)
 const deleteBudget = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
@@ -144,7 +369,23 @@ const deleteBudget = async (req, res) => {
       return res.status(200).json({ success: true, message: 'Budget removed.' });
     }
 
-    await Budget.findOneAndDelete({ _id: id, user: userId });
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid budget ID.' });
+    }
+
+    const budget = await Budget.findById(id);
+    if (!budget) {
+      return res.status(404).json({ success: false, message: 'Budget not found.' });
+    }
+
+    if (String(budget.user) !== String(userId)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Read-only access: Head of Family cannot delete another member’s budget.',
+      });
+    }
+
+    await Budget.deleteOne({ _id: budget._id });
     res.status(200).json({ success: true, message: 'Budget removed.' });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Error removing budget.' });
@@ -215,7 +456,7 @@ const createSavingsGoal = async (req, res) => {
     const goal = await SavingsGoal.create({
       user: userId,
       workspaceId: workspaceId || 'personal',
-      name: title,
+      goalName: title,
       targetAmount: target,
       currentAmount: initDep,
       category: category || 'Other',
@@ -295,10 +536,10 @@ const deleteSavingsGoal = async (req, res) => {
 module.exports = {
   getBudgets,
   createBudget,
+  updateBudget,
   deleteBudget,
   getSavingsGoals,
   createSavingsGoal,
   addGoalContribution,
   deleteSavingsGoal,
 };
-

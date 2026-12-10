@@ -11,7 +11,11 @@ import {
   TrendingUp,
   Percent,
   Coins,
-  AlertCircle
+  AlertCircle,
+  Lock,
+  Users,
+  Edit3,
+  Trash2
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from '../services/api';
@@ -21,11 +25,21 @@ export const PlanningPage = () => {
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('budgets'); // 'budgets' | 'savings'
   const [budgets, setBudgets] = useState([]);
+  const [budgetOverview, setBudgetOverview] = useState(null);
+  const [memberComparison, setMemberComparison] = useState([]);
+  const [categoryAnalysis, setCategoryAnalysis] = useState([]);
   const [savingsGoals, setSavingsGoals] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  // New Budget Modal
+  // Family Scope (Head of Family)
+  const [scope, setScope] = useState('personal');
+  const [familyContext, setFamilyContext] = useState(null);
+  const [memberFilter, setMemberFilter] = useState('all');
+
+  // New / Edit Budget Modal
   const [showBudgetModal, setShowBudgetModal] = useState(false);
+  const [editingBudget, setEditingBudget] = useState(null);
+  const [budgetName, setBudgetName] = useState('');
   const [budgetCategory, setBudgetCategory] = useState('Food & Dining');
   const [budgetAmount, setBudgetAmount] = useState('');
   const [budgetPeriod, setBudgetPeriod] = useState('monthly');
@@ -59,15 +73,45 @@ export const PlanningPage = () => {
     'Other',
   ];
 
+  useEffect(() => {
+    api.getWorkspaces()
+      .then((res) => {
+        if (res && res.success) {
+          const fam = (res.workspaces || []).find((w) => w.type === 'family' && w.isHeadOfFamily);
+          if (fam) {
+            setFamilyContext({
+              familyId: fam._id,
+              familyName: fam.name,
+              isHead: true,
+              members: fam.members || [],
+            });
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const fetchData = async () => {
     try {
       setLoading(true);
+      const bgtParams = {};
+      if (scope === 'family' && familyContext?.isHead) {
+        bgtParams.scope = 'family';
+        bgtParams.familyId = familyContext.familyId;
+        if (memberFilter && memberFilter !== 'all') bgtParams.memberId = memberFilter;
+      }
+
       const [bgtRes, savRes] = await Promise.all([
-        api.getBudgets(),
+        api.getBudgets(bgtParams),
         api.getSavingsGoals(),
       ]);
 
-      if (bgtRes && bgtRes.success) setBudgets(bgtRes.budgets || []);
+      if (bgtRes && bgtRes.success) {
+        setBudgets(bgtRes.budgets || []);
+        setBudgetOverview(bgtRes.overview || null);
+        setMemberComparison(bgtRes.memberComparison || []);
+        setCategoryAnalysis(bgtRes.categoryAnalysis || []);
+      }
       if (savRes && savRes.success) setSavingsGoals(savRes.savingsGoals || []);
     } catch (err) {
       console.error('Error fetching planning data:', err);
@@ -78,7 +122,26 @@ export const PlanningPage = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [scope, memberFilter]);
+
+  const handleOpenAddBudget = () => {
+    setEditingBudget(null);
+    setBudgetName('');
+    setBudgetCategory('Food & Dining');
+    setBudgetAmount('');
+    setBudgetPeriod('monthly');
+    setShowBudgetModal(true);
+  };
+
+  const handleOpenEditBudget = (b) => {
+    if (b.isReadOnly) return;
+    setEditingBudget(b);
+    setBudgetName(b.name || `${b.category} Budget`);
+    setBudgetCategory(b.category);
+    setBudgetAmount(String(b.amount));
+    setBudgetPeriod(b.period || 'monthly');
+    setShowBudgetModal(true);
+  };
 
   const handleCreateBudget = async (e) => {
     e.preventDefault();
@@ -87,19 +150,42 @@ export const PlanningPage = () => {
 
     try {
       setSavingBudget(true);
-      await api.createBudget({
-        category: budgetCategory,
-        amount: amt,
-        period: budgetPeriod,
-      });
+      if (editingBudget) {
+        await api.updateBudget(editingBudget._id, {
+          name: budgetName.trim() || `${budgetCategory} Budget`,
+          category: budgetCategory,
+          amount: amt,
+          period: budgetPeriod,
+        });
+      } else {
+        await api.createBudget({
+          name: budgetName.trim() || `${budgetCategory} Budget`,
+          category: budgetCategory,
+          amount: amt,
+          period: budgetPeriod,
+        });
+      }
       setShowBudgetModal(false);
+      setEditingBudget(null);
+      setBudgetName('');
       setBudgetAmount('');
       fetchData();
       try { confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } }); } catch (e) {}
     } catch (err) {
-      alert(err.message || 'Failed to create budget.');
+      alert(err.message || 'Failed to save budget.');
     } finally {
       setSavingBudget(false);
+    }
+  };
+
+  const handleDeleteBudget = async (b) => {
+    if (b.isReadOnly) return;
+    if (!window.confirm(`Delete budget "${b.name || b.category}"?`)) return;
+    try {
+      await api.deleteBudget(b._id);
+      fetchData();
+    } catch (err) {
+      alert(err.message || 'Failed to delete budget.');
     }
   };
 
@@ -174,7 +260,7 @@ export const PlanningPage = () => {
         <div className="flex items-center gap-2">
           {activeTab === 'budgets' ? (
             <button
-              onClick={() => setShowBudgetModal(true)}
+              onClick={handleOpenAddBudget}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs transition-all shadow-purple-md"
             >
               <Plus className="w-4 h-4" />
@@ -222,6 +308,116 @@ export const PlanningPage = () => {
       {/* TAB 1: CATEGORY BUDGETS */}
       {activeTab === 'budgets' && (
         <div className="space-y-4">
+          {/* Head of Family Budget Scope Switcher */}
+          {familyContext?.isHead && (
+            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-purple-50 to-white border border-purple-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-brand-600 text-white flex items-center justify-center shrink-0">
+                  <Users className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-xs font-extrabold text-slate-900">
+                    Family Budgets Oversight ({familyContext.familyName})
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    View individual member budgets without merging limits (read-only for other members).
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => { setScope('personal'); setMemberFilter('all'); }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                    scope === 'personal' ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200 text-slate-600'
+                  }`}
+                >
+                  My Budgets
+                </button>
+                <button
+                  onClick={() => setScope('family')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                    scope === 'family' ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200 text-slate-600'
+                  }`}
+                >
+                  All Family Budgets
+                </button>
+                {scope === 'family' && (
+                  <select
+                    value={memberFilter}
+                    onChange={(e) => setMemberFilter(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-xl border border-purple-200 text-xs font-semibold text-brand-700 bg-white"
+                  >
+                    <option value="all">All Members</option>
+                    {(familyContext.members || []).map((m) => (
+                      <option key={m._id} value={m._id}>{m.fullName || m.name}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Family-wide Budget Overview + Member & Category Comparison */}
+          {scope === 'family' && budgetOverview && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="p-4 rounded-2xl bg-white border border-purple-100">
+                  <span className="text-[10px] font-bold uppercase text-slate-400">Total Family Budgets</span>
+                  <p className="text-lg font-black text-slate-900 mt-1">₹{Number(budgetOverview.totalBudget || 0).toLocaleString('en-IN')}</p>
+                </div>
+                <div className="p-4 rounded-2xl bg-white border border-rose-100">
+                  <span className="text-[10px] font-bold uppercase text-slate-400">Total Spent</span>
+                  <p className="text-lg font-black text-rose-600 mt-1">₹{Number(budgetOverview.totalSpent || 0).toLocaleString('en-IN')}</p>
+                </div>
+                <div className="p-4 rounded-2xl bg-white border border-emerald-100">
+                  <span className="text-[10px] font-bold uppercase text-slate-400">Total Remaining</span>
+                  <p className="text-lg font-black text-emerald-700 mt-1">₹{Number(budgetOverview.remaining || 0).toLocaleString('en-IN')}</p>
+                </div>
+                <div className="p-4 rounded-2xl bg-white border border-purple-100">
+                  <span className="text-[10px] font-bold uppercase text-slate-400">Overall Utilization</span>
+                  <p className="text-lg font-black text-brand-700 mt-1">{budgetOverview.percentage || 0}%</p>
+                </div>
+              </div>
+
+              {(memberComparison.length > 0 || categoryAnalysis.length > 0) && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-2xl bg-white border border-purple-100">
+                    <h4 className="text-xs font-extrabold text-slate-900 mb-2">Member-Wise Budget Comparison</h4>
+                    <div className="space-y-2">
+                      {memberComparison.map((mc) => (
+                        <div key={mc.userId} className="text-xs">
+                          <div className="flex justify-between font-bold mb-1">
+                            <span>{mc.memberName}</span>
+                            <span>₹{mc.totalSpent.toLocaleString('en-IN')} / ₹{mc.totalBudget.toLocaleString('en-IN')} ({mc.percentage}%)</span>
+                          </div>
+                          <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                            <div className="bg-brand-600 h-full rounded-full" style={{ width: `${mc.percentage}%` }} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-white border border-purple-100">
+                    <h4 className="text-xs font-extrabold text-slate-900 mb-2">Category-Wise Budget Analysis</h4>
+                    <div className="space-y-2">
+                      {categoryAnalysis.map((ca) => (
+                        <div key={ca.category} className="text-xs">
+                          <div className="flex justify-between font-bold mb-1">
+                            <span>{ca.category}</span>
+                            <span>₹{ca.totalSpent.toLocaleString('en-IN')} / ₹{ca.totalBudget.toLocaleString('en-IN')} ({ca.percentage}%)</span>
+                          </div>
+                          <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                            <div className="bg-emerald-500 h-full rounded-full" style={{ width: `${ca.percentage}%` }} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {budgets.length === 0 ? (
             <div className="bg-white rounded-3xl border border-purple-100 p-12 text-center shadow-2xs">
               <Target className="w-12 h-12 text-slate-300 mx-auto mb-3" />
@@ -230,7 +426,7 @@ export const PlanningPage = () => {
                 Set monthly limits on high-spend categories like Food, Shopping, or Travel to prevent overspending.
               </p>
               <button
-                onClick={() => setShowBudgetModal(true)}
+                onClick={handleOpenAddBudget}
                 className="px-5 py-2.5 rounded-2xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs shadow-purple-sm"
               >
                 Set Your First Budget
@@ -252,25 +448,38 @@ export const PlanningPage = () => {
                   <div>
                     <div className="flex items-start justify-between gap-3 mb-2">
                       <div>
-                        <h3 className="text-sm font-extrabold text-slate-900">{b.category}</h3>
-                        <span className="text-[11px] text-slate-400 capitalize">{b.period} Budget</span>
+                        <h3 className="text-sm font-extrabold text-slate-900">{b.name || b.category}</h3>
+                        <span className="text-[11px] text-slate-500 font-semibold">{b.category}</span>
+                        <span className="text-[11px] text-slate-400 capitalize"> • {b.period}</span>
+                        {scope === 'family' && b.memberName && (
+                          <span className="block text-[10px] font-bold text-brand-700 mt-0.5">
+                            Member: {b.memberName}
+                          </span>
+                        )}
                       </div>
 
-                      {b.isOverBudget ? (
-                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 flex items-center gap-1">
-                          <AlertTriangle className="w-3 h-3" />
-                          Exceeded
-                        </span>
-                      ) : b.isNearLimit ? (
-                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 flex items-center gap-1">
-                          <AlertTriangle className="w-3 h-3" />
-                          80% Alert
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                          On Track
-                        </span>
-                      )}
+                      <div className="flex flex-col items-end gap-1">
+                        {b.isOverBudget ? (
+                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 flex items-center gap-1">
+                            <AlertTriangle className="w-3 h-3" />
+                            Exceeded
+                          </span>
+                        ) : b.isNearLimit ? (
+                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 flex items-center gap-1">
+                            <AlertTriangle className="w-3 h-3" />
+                            80% Alert
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                            On Track
+                          </span>
+                        )}
+                        {b.isReadOnly && (
+                          <span className="inline-flex items-center gap-1 text-[9px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">
+                            <Lock className="w-2.5 h-2.5" /> Read-Only
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="my-3">
@@ -294,8 +503,28 @@ export const PlanningPage = () => {
                   </div>
 
                   <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                    <span>Remaining: ₹{b.remaining.toLocaleString('en-IN')}</span>
-                    <span className="font-bold text-slate-800">{b.percentage}% used</span>
+                    <div>
+                      <span>Remaining: ₹{b.remaining.toLocaleString('en-IN')}</span>
+                      <span className="font-bold text-slate-800 ml-2">({b.percentage}%)</span>
+                    </div>
+                    {!b.isReadOnly && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => handleOpenEditBudget(b)}
+                          className="p-1 rounded-lg text-slate-400 hover:text-brand-700 hover:bg-purple-50"
+                          title="Edit Budget"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteBudget(b)}
+                          className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                          title="Delete Budget"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
@@ -387,16 +616,18 @@ export const PlanningPage = () => {
 
       {/* MODAL: SET BUDGET */}
       {showBudgetModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-purple-100 relative">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-7 shadow-2xl border border-purple-100 relative max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-4 border-b border-purple-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-purple-100 text-brand-700 flex items-center justify-center font-bold">
                   <Target className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">Set Category Budget</h3>
-                  <p className="text-xs text-slate-500">Configure monthly spending limits</p>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {editingBudget ? 'Edit Category Budget' : 'Set Category Budget'}
+                  </h3>
+                  <p className="text-xs text-slate-500">Configure monthly or yearly spending limits</p>
                 </div>
               </div>
               <button onClick={() => setShowBudgetModal(false)} className="text-slate-400 hover:text-slate-700 text-lg font-bold">✕</button>
@@ -404,16 +635,40 @@ export const PlanningPage = () => {
 
             <form onSubmit={handleCreateBudget} className="space-y-4 mt-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Category *</label>
-                <select
-                  value={budgetCategory}
-                  onChange={(e) => setBudgetCategory(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500 text-xs text-slate-800 bg-white"
-                >
-                  {categoriesList.map((cat) => (
-                    <option key={cat} value={cat}>{cat}</option>
-                  ))}
-                </select>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Budget Name (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Monthly Groceries Limit"
+                  value={budgetName}
+                  onChange={(e) => setBudgetName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500 text-xs text-slate-800"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Category *</label>
+                  <select
+                    value={budgetCategory}
+                    onChange={(e) => setBudgetCategory(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500 text-xs text-slate-800 bg-white"
+                  >
+                    {categoriesList.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Period</label>
+                  <select
+                    value={budgetPeriod}
+                    onChange={(e) => setBudgetPeriod(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500 text-xs text-slate-800 bg-white"
+                  >
+                    <option value="monthly">Monthly</option>
+                    <option value="yearly">Yearly</option>
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -453,8 +708,8 @@ export const PlanningPage = () => {
 
       {/* MODAL: CREATE SAVINGS GOAL */}
       {showGoalModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-purple-100 relative">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-7 shadow-2xl border border-purple-100 relative max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-4 border-b border-purple-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-purple-100 text-brand-700 flex items-center justify-center font-bold">

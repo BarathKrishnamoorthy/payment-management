@@ -14,6 +14,7 @@ import {
   Modal,
   Platform,
   Image,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { Colors } from './src/theme/colors';
 import { MobileAPI, setAuthToken, setApiUrl, getApiUrl } from './src/services/api';
@@ -26,7 +27,7 @@ export default function App() {
   const [user, setUser] = useState<any>(null);
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'transactions' | 'recurring' | 'reports' | 'profile'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'transactions' | 'family' | 'recurring' | 'reports' | 'profile'>('dashboard');
 
   // Server URL Configuration Modal
   const [showServerModal, setShowServerModal] = useState(false);
@@ -81,7 +82,27 @@ export default function App() {
 
   // Notifications State
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [showNotifModal, setShowNotifModal] = useState(false);
+
+  // Family & Invitations State
+  const [familyWorkspace, setFamilyWorkspace] = useState<any>(null);
+  const [myInvitations, setMyInvitations] = useState<any[]>([]);
+  const [familyInvitations, setFamilyInvitations] = useState<any[]>([]);
+  const [invitationCounts, setInvitationCounts] = useState<any>({ pending: 0, accepted: 0, rejected: 0, expired: 0, cancelled: 0 });
+  const [familySummary, setFamilySummary] = useState<any>(null);
+  const [familySubTab, setFamilySubTab] = useState<'dashboard' | 'members' | 'invitations'>('members');
+  const [invStatusFilter, setInvStatusFilter] = useState<'pending' | 'accepted' | 'rejected' | 'expired' | 'cancelled'>('pending');
+  const [showCreateFamilyModal, setShowCreateFamilyModal] = useState(false);
+  const [newFamilyName, setNewFamilyName] = useState('');
+  const [showInviteModal, setShowInviteModal] = useState(false);
+  const [invName, setInvName] = useState('');
+  const [invMobile, setInvMobile] = useState('');
+  const [invEmail, setInvEmail] = useState('');
+  const [invRelationship, setInvRelationship] = useState('Spouse');
+  const [invMessage, setInvMessage] = useState('');
+  const [invBusy, setInvBusy] = useState(false);
+  const [selectedInvDetail, setSelectedInvDetail] = useState<any>(null);
 
   // ----------------------------------------------------
   // AUTHENTICATION FLOW
@@ -154,11 +175,48 @@ export default function App() {
     try {
       const res = await MobileAPI.getDashboardSummary();
       setDashboardData(res);
-      // Also load notifications
+      // Also load notifications & pending invitations
       const nRes = await MobileAPI.getNotifications();
       setNotifications(nRes.notifications || []);
+      setUnreadCount(nRes.unreadCount || 0);
+      const myInvRes = await MobileAPI.getMyInvitations().catch(() => null);
+      if (myInvRes?.invitations) setMyInvitations(myInvRes.invitations);
     } catch (err) {
       console.warn('Dashboard fetch error:', err);
+    }
+  };
+
+  const loadFamilyData = async () => {
+    try {
+      const [wsRes, myInvRes, nRes] = await Promise.all([
+        MobileAPI.getWorkspaces(),
+        MobileAPI.getMyInvitations().catch(() => ({ invitations: [] })),
+        MobileAPI.getNotifications().catch(() => ({ notifications: [], unreadCount: 0 })),
+      ]);
+
+      setMyInvitations(myInvRes?.invitations || []);
+      setNotifications(nRes?.notifications || []);
+      setUnreadCount(nRes?.unreadCount || 0);
+
+      const fam = (wsRes?.workspaces || []).find((w: any) => w.type === 'family') || null;
+      setFamilyWorkspace(fam);
+
+      if (fam && fam.isHeadOfFamily) {
+        const [sumRes, invRes] = await Promise.all([
+          MobileAPI.getFamilySummary(fam._id, { timeframe: 'month' }).catch(() => null),
+          MobileAPI.getFamilyInvitations(fam._id).catch(() => null),
+        ]);
+        if (sumRes?.success) setFamilySummary(sumRes);
+        if (invRes?.success) {
+          setFamilyInvitations(invRes.invitations || []);
+          setInvitationCounts(invRes.counts || { pending: 0, accepted: 0, rejected: 0, expired: 0, cancelled: 0 });
+        }
+      } else {
+        setFamilySummary(null);
+        setFamilyInvitations([]);
+      }
+    } catch (err) {
+      console.warn('Family fetch error:', err);
     }
   };
 
@@ -195,10 +253,37 @@ export default function App() {
     if (user?.isOnboarded) {
       if (activeTab === 'dashboard') loadDashboardData();
       if (activeTab === 'transactions') loadTransactions();
+      if (activeTab === 'family') loadFamilyData();
       if (activeTab === 'recurring') loadRecurring();
       if (activeTab === 'reports') loadReports();
     }
   }, [activeTab, txnFilter, user?.isOnboarded]);
+
+  // Register Expo Push Token if available on physical device
+  useEffect(() => {
+    if (!token || !user?.isOnboarded) return;
+    (async () => {
+      try {
+        const Notifications = require('expo-notifications');
+        if (Notifications?.getPermissionsAsync) {
+          const { status } = await Notifications.getPermissionsAsync();
+          let finalStatus = status;
+          if (status !== 'granted') {
+            const req = await Notifications.requestPermissionsAsync();
+            finalStatus = req.status;
+          }
+          if (finalStatus === 'granted' && Notifications.getExpoPushTokenAsync) {
+            const pushData = await Notifications.getExpoPushTokenAsync().catch(() => null);
+            if (pushData?.data) {
+              await MobileAPI.registerPushToken(pushData.data).catch(() => {});
+            }
+          }
+        }
+      } catch (e) {
+        // Ignore in simulators/web where push permissions are unavailable
+      }
+    })();
+  }, [token, user?.isOnboarded]);
 
   // ----------------------------------------------------
   // TUTORIAL & GUIDANCE HANDLERS
@@ -349,6 +434,136 @@ export default function App() {
     } catch (err: any) {
       Alert.alert('Error', err.message || 'Failed to settle payment.');
     }
+  };
+
+  // Family & Invitation Handlers
+  const handleCreateFamily = async () => {
+    if (!newFamilyName.trim()) {
+      Alert.alert('Error', 'Please enter a family group name.');
+      return;
+    }
+    setInvBusy(true);
+    try {
+      await MobileAPI.createFamilyWorkspace(newFamilyName.trim());
+      setShowCreateFamilyModal(false);
+      setNewFamilyName('');
+      await loadFamilyData();
+      Alert.alert('Success', 'Family workspace created! You are the Head of Family.');
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to create family.');
+    } finally {
+      setInvBusy(false);
+    }
+  };
+
+  const handleSendFamilyInvitation = async () => {
+    if (!familyWorkspace?._id) return;
+    const cleanPhone = invMobile.replace(/[^0-9]/g, '').slice(-10);
+    const cleanEmail = invEmail.trim();
+    if (!cleanPhone && !cleanEmail) {
+      Alert.alert('Validation Error', 'Please provide a registered email address or 10-digit mobile number.');
+      return;
+    }
+    if (invMobile.trim() && cleanPhone.length !== 10) {
+      Alert.alert('Validation Error', 'Please enter a valid 10-digit mobile number.');
+      return;
+    }
+    setInvBusy(true);
+    try {
+      const res = await MobileAPI.sendFamilyInvitation(familyWorkspace._id, {
+        fullName: invName.trim(),
+        recipientMobile: cleanPhone,
+        recipientEmail: cleanEmail,
+        relationship: invRelationship,
+        message: invMessage.trim(),
+      });
+      setShowInviteModal(false);
+      setInvName('');
+      setInvMobile('');
+      setInvEmail('');
+      setInvMessage('');
+      await loadFamilyData();
+      setFamilySubTab('invitations');
+      setInvStatusFilter('pending');
+      Alert.alert('Invitation Sent', res.message || 'The recipient will join after accepting the invitation.');
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to send invitation.');
+    } finally {
+      setInvBusy(false);
+    }
+  };
+
+  const handleAcceptInvitation = async (invitationId: string) => {
+    setInvBusy(true);
+    try {
+      const res = await MobileAPI.acceptFamilyInvitation(invitationId);
+      await loadFamilyData();
+      await loadDashboardData();
+      setShowNotifModal(false);
+      setActiveTab('family');
+      Alert.alert('Welcome!', res.message || 'You have joined the family group!');
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to accept invitation.');
+    } finally {
+      setInvBusy(false);
+    }
+  };
+
+  const handleRejectInvitation = (invitationId: string, familyName: string) => {
+    Alert.alert(
+      'Reject Invitation',
+      `Are you sure you want to reject the invitation to join "${familyName}"?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Reject',
+          style: 'destructive',
+          onPress: async () => {
+            setInvBusy(true);
+            try {
+              await MobileAPI.rejectFamilyInvitation(invitationId);
+              await loadFamilyData();
+              await loadDashboardData();
+              Alert.alert('Rejected', 'Invitation rejected.');
+            } catch (err: any) {
+              Alert.alert('Error', err.message || 'Failed to reject invitation.');
+            } finally {
+              setInvBusy(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleResendInvitation = async (invitationId: string) => {
+    if (!familyWorkspace?._id) return;
+    try {
+      await MobileAPI.resendFamilyInvitation(familyWorkspace._id, invitationId);
+      await loadFamilyData();
+      Alert.alert('Sent', 'Invitation resent successfully.');
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to resend invitation.');
+    }
+  };
+
+  const handleCancelInvitation = (invitationId: string) => {
+    if (!familyWorkspace?._id) return;
+    Alert.alert('Cancel Invitation', 'Cancel this pending invitation?', [
+      { text: 'No', style: 'cancel' },
+      {
+        text: 'Yes, Cancel',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await MobileAPI.cancelFamilyInvitation(familyWorkspace._id, invitationId);
+            await loadFamilyData();
+          } catch (err: any) {
+            Alert.alert('Error', err.message || 'Failed to cancel invitation.');
+          }
+        },
+      },
+    ]);
   };
 
   const handleUpdateProfile = async () => {
@@ -593,48 +808,56 @@ export default function App() {
         ]}
       />
 
-      {/* Top Header Bar */}
+      {/* Top Header Bar (Responsive, prevents overflow on narrow screens) */}
       <View style={styles.appHeader}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0, marginRight: 8 }}>
           <Image
             source={require('./assets/logo.png')}
-            style={{ width: 34, height: 34, borderRadius: 10 }}
+            style={{ width: 32, height: 32, borderRadius: 10 }}
             resizeMode="contain"
           />
-          <View>
-            <Text style={styles.headerAppTitle}>ERM</Text>
-            <Text style={styles.headerUserGreeting}>
-              Hi, {user.name ? user.name.split(' ')[0] : 'Customer'} 👋
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.headerAppTitle} numberOfLines={1}>ERM</Text>
+            <Text style={styles.headerUserGreeting} numberOfLines={1} ellipsizeMode="tail">
+              Hi, {user.name ? user.name.split(' ')[0] : 'Customer'}
             </Text>
           </View>
         </View>
 
         <View style={styles.headerRightActions}>
-          {/* "How to Use" Guide Button */}
           <TouchableOpacity
             style={styles.headerGuideBtn}
             onPress={() => setGuidanceVisible(true)}
           >
-            <Text style={styles.headerGuideText}>📖 Guide</Text>
+            <Text style={styles.headerGuideText} numberOfLines={1}>📖 Guide</Text>
           </TouchableOpacity>
 
-          {/* Replay Tutorial Button */}
           <TouchableOpacity
             style={styles.headerTourBtn}
             onPress={handleReplayTour}
           >
-            <Text style={styles.headerTourText}>✨ Tour</Text>
+            <Text style={styles.headerTourText} numberOfLines={1}>✨ Tour</Text>
           </TouchableOpacity>
 
-          {/* Notifications Bell */}
           <TouchableOpacity
             style={styles.headerBellBtn}
-            onPress={() => setShowNotifModal(true)}
+            onPress={async () => {
+              setShowNotifModal(true);
+              const nRes = await MobileAPI.getNotifications().catch(() => null);
+              if (nRes?.notifications) {
+                setNotifications(nRes.notifications);
+                setUnreadCount(nRes.unreadCount || 0);
+              }
+            }}
           >
             <Text style={styles.headerBellText}>🔔</Text>
-            {notifications.length > 0 && (
+            {(unreadCount > 0 || notifications.filter((n) => !n.isRead).length > 0) && (
               <View style={styles.bellBadge}>
-                <Text style={styles.bellBadgeText}>{notifications.length}</Text>
+                <Text style={styles.bellBadgeText}>
+                  {(unreadCount || notifications.filter((n) => !n.isRead).length) > 9
+                    ? '9+'
+                    : unreadCount || notifications.filter((n) => !n.isRead).length}
+                </Text>
               </View>
             )}
           </TouchableOpacity>
@@ -853,6 +1076,256 @@ export default function App() {
           </View>
         )}
 
+        {/* TAB 2B: FAMILY & INVITATIONS */}
+        {activeTab === 'family' && (
+          <ScrollView contentContainerStyle={styles.tabScroll}>
+            {/* Pending Received Invitations */}
+            {myInvitations.filter((i) => i.status === 'pending').length > 0 && (
+              <View style={{ marginBottom: 16 }}>
+                <Text style={[styles.sectionTitle, { marginBottom: 8 }]}>Pending Family Invitations</Text>
+                {myInvitations
+                  .filter((i) => i.status === 'pending')
+                  .map((inv) => (
+                    <View key={inv._id} style={[styles.recurringCard, { borderColor: '#F59E0B', backgroundColor: '#FFFBEB' }]}>
+                      <Text style={styles.cardTitle}>Invitation to {inv.familyName}</Text>
+                      <Text style={styles.cardSub}>
+                        Invited by {inv.invitedByName || 'Head of Family'} • Relationship: {inv.relationship}
+                      </Text>
+                      <Text style={styles.cardSub}>
+                        Sent: {new Date(inv.createdAt).toLocaleDateString()} • Status: Pending
+                      </Text>
+                      {inv.message ? <Text style={[styles.cardSub, { fontStyle: 'italic', marginTop: 4 }]}>"{inv.message}"</Text> : null}
+                      <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+                        <TouchableOpacity
+                          style={[styles.settleBtn, { flex: 1, alignItems: 'center', backgroundColor: Colors.primary }]}
+                          onPress={() => handleAcceptInvitation(inv._id)}
+                          disabled={invBusy}
+                        >
+                          <Text style={styles.settleBtnText}>Accept Invitation</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.settleBtn, { flex: 1, alignItems: 'center', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#FDA4AF' }]}
+                          onPress={() => handleRejectInvitation(inv._id, inv.familyName)}
+                          disabled={invBusy}
+                        >
+                          <Text style={[styles.settleBtnText, { color: Colors.expense }]}>Reject</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ))}
+              </View>
+            )}
+
+            {!familyWorkspace ? (
+              <View style={[styles.profileHeaderCard, { padding: 24 }]}>
+                <Text style={[styles.sectionTitle, { textAlign: 'center' }]}>Family Financial Management</Text>
+                <Text style={[styles.cardSub, { textAlign: 'center', marginTop: 6, marginBottom: 14 }]}>
+                  Create a family group to invite members and monitor household finances in read-only mode.
+                </Text>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, { width: '100%' }]}
+                  onPress={() => setShowCreateFamilyModal(true)}
+                >
+                  <Text style={styles.primaryBtnText}>+ Create Family Group</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <View>
+                {/* Family Header Banner */}
+                <View style={[styles.dueTodayBanner, { backgroundColor: Colors.primaryDark }]}>
+                  <Text style={styles.dueTodayTag}>
+                    {familyWorkspace.isHeadOfFamily ? 'HEAD OF FAMILY (READ-ONLY OVERSIGHT)' : 'FAMILY MEMBER'}
+                  </Text>
+                  <Text style={styles.dueTodayTitle}>{familyWorkspace.name}</Text>
+                  <Text style={{ color: '#E9D5FF', fontSize: 12, marginTop: 4 }}>
+                    {(familyWorkspace.members || []).filter((m: any) => m.status === 'active').length} Active Members
+                  </Text>
+                  {familyWorkspace.isHeadOfFamily && (
+                    <TouchableOpacity
+                      style={[styles.duePayBtn, { marginTop: 12 }]}
+                      onPress={() => setShowInviteModal(true)}
+                    >
+                      <Text style={[styles.duePayBtnText, { color: Colors.primaryDark }]}>+ Invite Family Member</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                {/* Sub-tabs for Head of Family */}
+                {familyWorkspace.isHeadOfFamily && (
+                  <View style={[styles.filterStrip, { borderRadius: 14, marginBottom: 12 }]}>
+                    {(['dashboard', 'members', 'invitations'] as const).map((st) => (
+                      <TouchableOpacity
+                        key={st}
+                        style={[styles.filterPill, familySubTab === st && styles.activeFilterPill]}
+                        onPress={() => setFamilySubTab(st)}
+                      >
+                        <Text style={[styles.filterPillText, familySubTab === st && styles.activeFilterPillText]}>
+                          {st === 'dashboard'
+                            ? 'Overview'
+                            : st === 'members'
+                            ? `Members (${(familyWorkspace.members || []).filter((m: any) => m.status === 'active').length})`
+                            : `Invites (${invitationCounts.pending || 0})`}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+
+                {/* Sub-tab 1: Head of Family Dashboard Summary */}
+                {familyWorkspace.isHeadOfFamily && familySubTab === 'dashboard' && familySummary?.cards && (
+                  <View>
+                    <View style={styles.metricsRow}>
+                      <View style={styles.metricCard}>
+                        <Text style={styles.metricLabel}>FAMILY INCOME</Text>
+                        <Text style={[styles.metricValue, { color: Colors.income }]}>
+                          {formatCurrency(familySummary.cards.totalFamilyIncome)}
+                        </Text>
+                      </View>
+                      <View style={styles.metricCard}>
+                        <Text style={styles.metricLabel}>FAMILY EXPENSES</Text>
+                        <Text style={[styles.metricValue, { color: Colors.expense }]}>
+                          {formatCurrency(familySummary.cards.totalFamilyExpenses)}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={styles.metricsRow}>
+                      <View style={styles.metricCard}>
+                        <Text style={styles.metricLabel}>RECURRING</Text>
+                        <Text style={[styles.metricValue, { color: Colors.primaryDark }]}>
+                          {formatCurrency(familySummary.cards.totalRecurringPayments)}
+                        </Text>
+                      </View>
+                      <View style={styles.metricCard}>
+                        <Text style={styles.metricLabel}>REMAINING BUDGET</Text>
+                        <Text style={[styles.metricValue, { color: Colors.income }]}>
+                          {formatCurrency(familySummary.cards.remainingBudget)}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={[styles.sectionTitle, { marginTop: 8, marginBottom: 8 }]}>
+                      Member-Wise Summary (Read-Only)
+                    </Text>
+                    {(familySummary.memberBreakdown || []).map((mb: any) => (
+                      <View key={String(mb.memberId || mb.name)} style={styles.recurringCard}>
+                        <View style={styles.recurringTopRow}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.cardTitle}>{mb.name}</Text>
+                            <Text style={styles.cardSub}>{mb.relationship} • {mb.status}</Text>
+                          </View>
+                          <Text style={[styles.cardAmt, { color: Colors.income }]}>+{formatCurrency(mb.income)}</Text>
+                        </View>
+                        <View style={styles.recurringBottomRow}>
+                          <Text style={styles.cardSub}>Expenses: {formatCurrency(mb.expenses)}</Text>
+                          <Text style={styles.cardSub}>Budget: {formatCurrency(mb.budget)}</Text>
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                )}
+
+                {/* Sub-tab 2: Active Family Members */}
+                {(!familyWorkspace.isHeadOfFamily || familySubTab === 'members') && (
+                  <View>
+                    <Text style={[styles.sectionTitle, { marginBottom: 8 }]}>
+                      Active Members (Accepted Invitations)
+                    </Text>
+                    {(familyWorkspace.members || []).map((m: any) => (
+                      <View key={String(m._id)} style={styles.listCard}>
+                        <View style={{ flex: 1, marginRight: 8 }}>
+                          <Text style={styles.cardTitle}>{m.fullName || m.name}</Text>
+                          <Text style={styles.cardSub}>
+                            {m.relationship} • +91 {(m.mobileNumber || m.phoneNumber || '').slice(-10)}
+                          </Text>
+                        </View>
+                        <View style={{ alignItems: 'flex-end' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: Colors.primaryDark }}>
+                            {m.role === 'head_of_family' ? 'HEAD' : 'MEMBER'}
+                          </Text>
+                          <Text style={{ fontSize: 10, color: m.status === 'active' ? Colors.income : Colors.textMuted }}>
+                            {m.status}
+                          </Text>
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                )}
+
+                {/* Sub-tab 3: Invitations Management (Pending, Accepted, Rejected, Expired, Cancelled) */}
+                {familyWorkspace.isHeadOfFamily && familySubTab === 'invitations' && (
+                  <View>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        {(['pending', 'accepted', 'rejected', 'expired', 'cancelled'] as const).map((st) => (
+                          <TouchableOpacity
+                            key={st}
+                            style={[styles.filterPill, invStatusFilter === st && styles.activeFilterPill]}
+                            onPress={() => setInvStatusFilter(st)}
+                          >
+                            <Text style={[styles.filterPillText, invStatusFilter === st && styles.activeFilterPillText]}>
+                              {st.toUpperCase()} ({invitationCounts[st] || 0})
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </ScrollView>
+
+                    {familyInvitations.filter((i) => i.status === invStatusFilter).length === 0 ? (
+                      <View style={[styles.listCard, { justifyContent: 'center', paddingVertical: 24 }]}>
+                        <Text style={styles.cardSub}>No {invStatusFilter} invitations.</Text>
+                      </View>
+                    ) : (
+                      familyInvitations
+                        .filter((i) => i.status === invStatusFilter)
+                        .map((inv) => (
+                          <View key={inv._id} style={styles.recurringCard}>
+                            <View style={styles.recurringTopRow}>
+                              <View style={{ flex: 1, marginRight: 8 }}>
+                                <Text style={styles.cardTitle}>
+                                  {inv.recipientName || inv.recipientMobile || inv.recipientEmail}
+                                </Text>
+                                <Text style={styles.cardSub}>
+                                  {inv.recipientMobile ? `+91 ${inv.recipientMobile}` : inv.recipientEmail} • {inv.relationship}
+                                </Text>
+                              </View>
+                              <Text style={{ fontSize: 10, fontWeight: '800', color: Colors.primary }}>
+                                {inv.status.toUpperCase()}
+                              </Text>
+                            </View>
+                            <View style={[styles.recurringBottomRow, { flexWrap: 'wrap', gap: 8 }]}>
+                              <TouchableOpacity
+                                onPress={() => setSelectedInvDetail(inv)}
+                                style={[styles.filterPill, { backgroundColor: '#F3E8FF' }]}
+                              >
+                                <Text style={[styles.filterPillText, { color: Colors.primaryDark }]}>Details</Text>
+                              </TouchableOpacity>
+                              {(inv.status === 'pending' || inv.status === 'expired') && (
+                                <TouchableOpacity
+                                  onPress={() => handleResendInvitation(inv._id)}
+                                  style={[styles.filterPill, { backgroundColor: '#EDE9FE' }]}
+                                >
+                                  <Text style={[styles.filterPillText, { color: Colors.primary }]}>Resend</Text>
+                                </TouchableOpacity>
+                              )}
+                              {inv.status === 'pending' && (
+                                <TouchableOpacity
+                                  onPress={() => handleCancelInvitation(inv._id)}
+                                  style={[styles.filterPill, { backgroundColor: '#FFE4E6' }]}
+                                >
+                                  <Text style={[styles.filterPillText, { color: Colors.expense }]}>Cancel</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          </View>
+                        ))
+                    )}
+                  </View>
+                )}
+              </View>
+            )}
+          </ScrollView>
+        )}
+
         {/* TAB 3: RECURRING PAYMENTS */}
         {activeTab === 'recurring' && (
           <View style={{ flex: 1 }}>
@@ -982,9 +1455,10 @@ export default function App() {
       {/* Bottom Navigation Strip */}
       <View style={styles.bottomNav}>
         {[
-          { id: 'dashboard', label: 'Dashboard', icon: '📊' },
-          { id: 'transactions', label: 'Income/Exp', icon: '💳' },
-          { id: 'recurring', label: 'Recurring', icon: '🔄' },
+          { id: 'dashboard', label: 'Home', icon: '📊' },
+          { id: 'transactions', label: 'Ledger', icon: '💳' },
+          { id: 'family', label: 'Family', icon: '👨\u200d👩\u200d👧' },
+          { id: 'recurring', label: 'Dues', icon: '🔄' },
           { id: 'reports', label: 'Reports', icon: '📈' },
           { id: 'profile', label: 'Profile', icon: '👤' },
         ].map((item) => {
@@ -1000,6 +1474,7 @@ export default function App() {
             >
               <Text style={styles.navIcon}>{item.icon}</Text>
               <Text
+                numberOfLines={1}
                 style={[
                   styles.navLabel,
                   isActive && { color: Colors.primary, fontWeight: 'bold' },
@@ -1012,11 +1487,221 @@ export default function App() {
         })}
       </View>
 
-      {/* Add Transaction Modal */}
-      <Modal visible={showAddTxnModal} transparent animationType="slide">
+      {/* Notifications & Family Invitations Modal */}
+      <Modal visible={showNotifModal} transparent animationType="slide">
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxHeight: '85%' }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <Text style={[styles.modalTitle, { marginBottom: 0 }]}>Notifications & Invitations</Text>
+              <TouchableOpacity onPress={() => setShowNotifModal(false)}>
+                <Text style={{ fontSize: 18, color: Colors.textSecondary, fontWeight: 'bold' }}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            {notifications.length > 0 && (
+              <TouchableOpacity
+                onPress={async () => {
+                  await MobileAPI.markAllNotificationsRead().catch(() => {});
+                  const nRes = await MobileAPI.getNotifications().catch(() => null);
+                  if (nRes?.notifications) {
+                    setNotifications(nRes.notifications);
+                    setUnreadCount(nRes.unreadCount || 0);
+                  }
+                }}
+                style={{ alignSelf: 'flex-end', marginBottom: 8 }}
+              >
+                <Text style={styles.linkText}>Mark all as read</Text>
+              </TouchableOpacity>
+            )}
+
+            <ScrollView style={{ maxHeight: 420 }}>
+              {notifications.length === 0 ? (
+                <Text style={[styles.cardSub, { textAlign: 'center', paddingVertical: 24 }]}>
+                  No notifications yet.
+                </Text>
+              ) : (
+                notifications.map((n) => {
+                  const isFamInv = n.type === 'family_invitation';
+                  const meta = n.metadata || {};
+                  const invId = meta.invitationId || n.invitationId || n.relatedId;
+                  const invStatus = (meta.status || 'pending').toLowerCase();
+
+                  return (
+                    <View
+                      key={n._id}
+                      style={[
+                        styles.recurringCard,
+                        !n.isRead && { backgroundColor: '#FAF5FF', borderColor: '#C084FC' },
+                      ]}
+                    >
+                      <Text style={styles.cardTitle}>{n.title}</Text>
+                      <Text style={[styles.cardSub, { marginTop: 4 }]}>{n.message}</Text>
+
+                      {isFamInv && (
+                        <View style={{ marginTop: 8, padding: 8, backgroundColor: '#FFFFFF', borderRadius: 10 }}>
+                          <Text style={styles.cardSub}>Family: {meta.familyName || 'Family Group'}</Text>
+                          <Text style={styles.cardSub}>Invited By: {meta.invitedByName || 'Head of Family'}</Text>
+                          <Text style={styles.cardSub}>Relationship: {meta.relationship || 'Family Member'}</Text>
+                          <Text style={styles.cardSub}>Status: {invStatus.toUpperCase()}</Text>
+
+                          {invStatus === 'pending' && invId && (
+                            <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                              <TouchableOpacity
+                                style={[styles.settleBtn, { flex: 1, alignItems: 'center', backgroundColor: Colors.primary }]}
+                                onPress={() => handleAcceptInvitation(invId)}
+                              >
+                                <Text style={styles.settleBtnText}>Accept</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[styles.settleBtn, { flex: 1, alignItems: 'center', backgroundColor: '#FFE4E6' }]}
+                                onPress={() => handleRejectInvitation(invId, meta.familyName || 'Family')}
+                              >
+                                <Text style={[styles.settleBtnText, { color: Colors.expense }]}>Reject</Text>
+                              </TouchableOpacity>
+                            </View>
+                          )}
+                        </View>
+                      )}
+                    </View>
+                  );
+                })
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Create Family Group Modal */}
+      <Modal visible={showCreateFamilyModal} transparent animationType="slide">
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Create Family Group</Text>
+            <TextInput
+              style={styles.textInput}
+              placeholder="Family Group Name (e.g. Sharma Family)"
+              value={newFamilyName}
+              onChangeText={setNewFamilyName}
+            />
+            <View style={styles.modalBtnRow}>
+              <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowCreateFamilyModal(false)}>
+                <Text style={styles.cancelBtnText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.saveBtn} onPress={handleCreateFamily} disabled={invBusy}>
+                <Text style={styles.saveBtnText}>{invBusy ? 'Creating...' : 'Create'}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Invite Family Member Modal (Invitation-Based Only) */}
+      <Modal visible={showInviteModal} transparent animationType="slide">
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxHeight: '88%' }]}>
+            <ScrollView>
+              <Text style={styles.modalTitle}>Invite Family Member</Text>
+              <Text style={[styles.cardSub, { marginBottom: 12 }]}>
+                Recipient will receive an invitation notification and join only after accepting.
+              </Text>
+
+              <Text style={styles.fieldLabel}>Full Name (Optional)</Text>
+              <TextInput
+                style={[styles.textInput, { marginBottom: 10 }]}
+                placeholder="e.g. Priya Sharma"
+                value={invName}
+                onChangeText={setInvName}
+              />
+
+              <Text style={styles.fieldLabel}>Registered Mobile Number</Text>
+              <TextInput
+                style={[styles.textInput, { marginBottom: 10 }]}
+                keyboardType="phone-pad"
+                maxLength={10}
+                placeholder="10-digit mobile number"
+                value={invMobile}
+                onChangeText={setInvMobile}
+              />
+
+              <Text style={styles.fieldLabel}>Registered Email Address</Text>
+              <TextInput
+                style={[styles.textInput, { marginBottom: 10 }]}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                placeholder="name@example.com"
+                value={invEmail}
+                onChangeText={setInvEmail}
+              />
+
+              <Text style={styles.fieldLabel}>Relationship</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  {['Father', 'Mother', 'Son', 'Daughter', 'Brother', 'Sister', 'Spouse', 'Other'].map((rel) => (
+                    <TouchableOpacity
+                      key={rel}
+                      style={[styles.filterPill, invRelationship === rel && styles.activeFilterPill]}
+                      onPress={() => setInvRelationship(rel)}
+                    >
+                      <Text style={[styles.filterPillText, invRelationship === rel && styles.activeFilterPillText]}>
+                        {rel}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </ScrollView>
+
+              <Text style={styles.fieldLabel}>Optional Message</Text>
+              <TextInput
+                style={[styles.textInput, { marginBottom: 10 }]}
+                placeholder="Join our family financial workspace"
+                value={invMessage}
+                onChangeText={setInvMessage}
+              />
+
+              <View style={styles.modalBtnRow}>
+                <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowInviteModal(false)}>
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.saveBtn} onPress={handleSendFamilyInvitation} disabled={invBusy}>
+                  <Text style={styles.saveBtnText}>{invBusy ? 'Sending...' : 'Send Invitation'}</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Invitation Details Modal */}
+      <Modal visible={Boolean(selectedInvDetail)} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Record Transaction</Text>
+            <Text style={styles.modalTitle}>Invitation Details</Text>
+            {selectedInvDetail && (
+              <View style={{ gap: 6 }}>
+                <Text style={styles.cardSub}>Recipient: {selectedInvDetail.recipientName || 'N/A'}</Text>
+                <Text style={styles.cardSub}>Mobile: {selectedInvDetail.recipientMobile || 'N/A'}</Text>
+                <Text style={styles.cardSub}>Email: {selectedInvDetail.recipientEmail || 'N/A'}</Text>
+                <Text style={styles.cardSub}>Relationship: {selectedInvDetail.relationship}</Text>
+                <Text style={styles.cardSub}>Status: {String(selectedInvDetail.status).toUpperCase()}</Text>
+                <Text style={styles.cardSub}>Sent: {new Date(selectedInvDetail.createdAt).toLocaleString()}</Text>
+                <Text style={styles.cardSub}>Expires: {new Date(selectedInvDetail.expiresAt).toLocaleString()}</Text>
+                {selectedInvDetail.message ? <Text style={styles.cardSub}>Message: {selectedInvDetail.message}</Text> : null}
+              </View>
+            )}
+            <View style={styles.modalBtnRow}>
+              <TouchableOpacity style={styles.saveBtn} onPress={() => setSelectedInvDetail(null)}>
+                <Text style={styles.saveBtnText}>Close</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Add Transaction Modal */}
+      <Modal visible={showAddTxnModal} transparent animationType="slide">
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxHeight: '88%' }]}>
+            <ScrollView>
+              <Text style={styles.modalTitle}>Record Transaction</Text>
             <View style={styles.typeToggleRow}>
               <TouchableOpacity
                 style={[
@@ -1069,15 +1754,17 @@ export default function App() {
                 <Text style={styles.saveBtnText}>Save</Text>
               </TouchableOpacity>
             </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Add Recurring Modal */}
       <Modal visible={showAddRecModal} transparent animationType="slide">
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Add Recurring Schedule</Text>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxHeight: '88%' }]}>
+            <ScrollView>
+              <Text style={styles.modalTitle}>Add Recurring Schedule</Text>
             <TextInput
               style={styles.textInput}
               placeholder="Title (e.g. HDFC Home Loan)"
@@ -1111,15 +1798,17 @@ export default function App() {
                 <Text style={styles.saveBtnText}>Save Schedule</Text>
               </TouchableOpacity>
             </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Edit Profile Modal */}
       <Modal visible={showEditProfileModal} transparent animationType="slide">
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Edit Customer Profile</Text>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxHeight: '88%' }]}>
+            <ScrollView>
+              <Text style={styles.modalTitle}>Edit Customer Profile</Text>
             <TextInput
               style={styles.textInput}
               placeholder="Customer Name"
@@ -1152,8 +1841,9 @@ export default function App() {
                 <Text style={styles.saveBtnText}>Save Changes</Text>
               </TouchableOpacity>
             </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
@@ -1308,8 +1998,8 @@ const styles = StyleSheet.create({
   },
   appHeader: {
     backgroundColor: Colors.primaryDark,
-    paddingHorizontal: 20,
-    paddingVertical: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -1322,13 +2012,14 @@ const styles = StyleSheet.create({
   },
   headerUserGreeting: {
     color: Colors.white,
-    fontSize: 17,
+    fontSize: 15,
     fontWeight: 'bold',
   },
   headerRightActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
+    flexShrink: 0,
   },
   headerGuideBtn: {
     backgroundColor: 'rgba(255, 255, 255, 0.15)',
@@ -1519,10 +2210,12 @@ const styles = StyleSheet.create({
   },
   filterStrip: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     backgroundColor: Colors.white,
     borderBottomWidth: 1,
     borderBottomColor: '#E9D5FF',
@@ -1652,9 +2345,10 @@ const styles = StyleSheet.create({
   },
   modalCard: {
     width: '100%',
+    maxWidth: 460,
     backgroundColor: Colors.white,
     borderRadius: 20,
-    padding: 20,
+    padding: 18,
   },
   modalTitle: {
     fontSize: 16,

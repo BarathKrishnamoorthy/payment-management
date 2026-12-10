@@ -1,16 +1,83 @@
 const mongoose = require('mongoose');
 const Transaction = require('../models/Transaction');
+const Budget = require('../models/Budget');
 const fallbackStore = require('../utils/fallbackStore');
 const { parseStatementFile } = require('../utils/statementParser');
+const {
+  resolveFamilyContext,
+  getActiveFamilyIdForUser,
+  getFamilyMemberMaps,
+  buildFamilyRecordScopeQuery,
+  getDateRangeFromFilter,
+  createFamilyNotification,
+} = require('../utils/familyAuth');
 const fs = require('fs');
 const path = require('path');
 
 const isDbReady = () => mongoose.connection.readyState === 1;
 
-// CREATE Transaction
+const ALLOWED_SORT_FIELDS = ['date', 'amount', 'category', 'type', 'createdAt', 'paymentMethod'];
+
+const checkBudgetExceededNotification = async (userId, familyId, category, txDate) => {
+  try {
+    const d = new Date(txDate || Date.now());
+    const month = d.getMonth() + 1;
+    const year = d.getFullYear();
+
+    const budget = await Budget.findOne({
+      user: userId,
+      category,
+      status: 'active',
+      month,
+      year,
+    });
+    if (!budget) return;
+
+    const startOfMonth = new Date(year, month - 1, 1, 0, 0, 0, 0);
+    const endOfMonth = new Date(year, month, 0, 23, 59, 59, 999);
+    const agg = await Transaction.aggregate([
+      {
+        $match: {
+          user: new mongoose.Types.ObjectId(String(userId)),
+          type: 'debit',
+          category,
+          date: { $gte: startOfMonth, $lte: endOfMonth },
+        },
+      },
+      { $group: { _id: null, total: { $sum: '$amount' } } },
+    ]);
+    const spent = agg[0]?.total || 0;
+    if (spent > budget.amount) {
+      await createFamilyNotification({
+        userId,
+        familyId,
+        title: `Budget Exceeded: ${category}`,
+        message: `Your ${category} spending (₹${spent.toLocaleString('en-IN')}) has exceeded your monthly budget of ₹${budget.amount.toLocaleString('en-IN')}.`,
+        type: 'budget_exceeded',
+        relatedId: budget._id,
+      });
+    }
+  } catch (e) {
+    // non-blocking
+  }
+};
+
+// CREATE Transaction (Personal / Own record only)
 const createTransaction = async (req, res) => {
   try {
-    const { type, amount, date, category, reason, referenceNumber } = req.body;
+    const { type, amount, date, category, reason, title, paymentMethod, referenceNumber, notes, user: bodyUser, targetUserId, memberId } = req.body;
+
+    // Security: never allow creating a transaction on behalf of another user
+    if (
+      (bodyUser && String(bodyUser) !== String(req.user._id)) ||
+      (targetUserId && String(targetUserId) !== String(req.user._id)) ||
+      memberId
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: You cannot create financial records on behalf of another family member.',
+      });
+    }
 
     if (!type || !['credit', 'debit'].includes(type)) {
       return res.status(400).json({ success: false, message: 'Type must be "credit" or "debit".' });
@@ -31,13 +98,22 @@ const createTransaction = async (req, res) => {
     }
 
     if (isDbReady()) {
+      const familyId = await getActiveFamilyIdForUser(req.user);
+      const resolvedCategory = category ? category.trim() : (type === 'credit' ? 'Income' : 'General Expense');
+      const resolvedTitle = (title || reason || resolvedCategory).trim();
+      const txDate = date ? new Date(date) : new Date();
+
       const transaction = await Transaction.create({
         user: req.user._id,
+        familyId,
         type,
         amount: Number(amount),
-        date: date ? new Date(date) : new Date(),
-        category: category ? category.trim() : (type === 'credit' ? 'Income' : 'General Expense'),
-        reason: reason ? reason.trim() : '',
+        date: txDate,
+        category: resolvedCategory,
+        title: resolvedTitle,
+        reason: reason ? reason.trim() : resolvedTitle,
+        paymentMethod: paymentMethod ? paymentMethod.trim() : 'UPI',
+        notes: notes ? notes.trim() : '',
         referenceNumber: referenceNumber ? referenceNumber.trim() : `TXN-${Date.now().toString(36).toUpperCase()}`,
         attachmentUrl,
         attachmentName,
@@ -45,10 +121,18 @@ const createTransaction = async (req, res) => {
         source: 'manual',
       });
 
+      if (type === 'debit') {
+        checkBudgetExceededNotification(req.user._id, familyId, resolvedCategory, txDate);
+      }
+
       return res.status(201).json({
         success: true,
         message: `${type === 'credit' ? 'Income (Credit)' : 'Expense (Debit)'} recorded successfully!`,
-        transaction,
+        transaction: {
+          ...transaction.toObject(),
+          isOwner: true,
+          isReadOnly: false,
+        },
       });
     }
 
@@ -79,73 +163,142 @@ const createTransaction = async (req, res) => {
   }
 };
 
-// GET All Transactions with search, filter, pagination
+// GET All Transactions with search, filter, sort, pagination, and Head of Family scope
 const getTransactions = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
 
     if (!isDbReady()) {
       const txs = fallbackStore.getTransactions(userId, req.query);
-      const totalCredit = txs.filter(t => t.type === 'credit').reduce((s, t) => s + t.amount, 0);
-      const totalDebit = txs.filter(t => t.type === 'debit').reduce((s, t) => s + t.amount, 0);
+      const totalCredit = txs.filter((t) => t.type === 'credit').reduce((s, t) => s + t.amount, 0);
+      const totalDebit = txs.filter((t) => t.type === 'debit').reduce((s, t) => s + t.amount, 0);
       return res.status(200).json({
         success: true,
         transactions: txs,
         pagination: { total: txs.length, page: 1, limit: 20, totalPages: 1 },
-        summary: { totalCredit, totalDebit, net: totalCredit - totalDebit },
+        summary: { totalCredit, totalDebit, net: totalCredit - totalDebit, netBalance: totalCredit - totalDebit },
         isDbConnected: false,
       });
     }
 
-    const { type, category, startDate, endDate, search, page = 1, limit = 20, sortBy = 'date', sortOrder = 'desc' } = req.query;
+    const {
+      type,
+      category,
+      startDate,
+      endDate,
+      timeframe,
+      search,
+      page = 1,
+      limit = 20,
+      sortBy = 'date',
+      sortOrder = 'desc',
+      scope = 'personal',
+      familyId,
+      memberId,
+    } = req.query;
 
-    const query = { user: req.user._id };
+    let query = {};
+    let memberByUserId = new Map();
+    let isFamilyScope = false;
+
+    if (scope === 'family' || familyId) {
+      const ctx = await resolveFamilyContext(req.user, familyId || null);
+      if (!ctx.authorized) {
+        return res.status(ctx.status).json({ success: false, message: ctx.message });
+      }
+      if (!ctx.workspace) {
+        return res.status(404).json({ success: false, message: 'No active family workspace found.' });
+      }
+      if (!ctx.isHead) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied: Only the Head of Family can view other family members’ records.',
+        });
+      }
+
+      isFamilyScope = true;
+      const maps = getFamilyMemberMaps(ctx.members);
+      memberByUserId = maps.memberByUserId;
+
+      let targetMemberUserId = null;
+      if (memberId && memberId !== 'all') {
+        const targetMem = maps.memberById.get(String(memberId));
+        if (!targetMem) {
+          return res.status(404).json({ success: false, message: 'Family member not found in your family.' });
+        }
+        if (!targetMem.userId) {
+          // Member has no linked user account yet -> match only legacy familyMemberId
+          query = { workspaceId: String(ctx.workspace._id), familyMemberId: String(targetMem._id) };
+        } else {
+          targetMemberUserId = targetMem.userId;
+          query = buildFamilyRecordScopeQuery(ctx.workspace._id, maps.activeUserIds, targetMemberUserId);
+        }
+      } else {
+        query = buildFamilyRecordScopeQuery(ctx.workspace._id, maps.activeUserIds, null);
+      }
+    } else {
+      // Personal scope
+      if (memberId && memberId !== 'all' && String(memberId) !== String(req.user._id)) {
+        // Check if user tried passing someone else's memberId in personal scope
+        const ctx = await resolveFamilyContext(req.user, null);
+        if (!ctx.member || String(ctx.member._id) !== String(memberId)) {
+          return res.status(403).json({
+            success: false,
+            message: 'Access denied: You can only view your own financial records.',
+          });
+        }
+      }
+      query = { user: req.user._id };
+    }
+
+    const filterConditions = [query];
 
     if (type && ['credit', 'debit'].includes(type)) {
-      query.type = type;
+      filterConditions.push({ type });
+    } else {
+      filterConditions.push({ type: { $in: ['credit', 'debit'] } });
     }
 
     if (category && category !== 'All') {
-      query.category = category;
+      filterConditions.push({ category });
     }
 
-    if (startDate || endDate) {
-      query.date = {};
-      if (startDate) query.date.$gte = new Date(startDate);
-      if (endDate) {
-        const eDate = new Date(endDate);
-        eDate.setHours(23, 59, 59, 999);
-        query.date.$lte = eDate;
-      }
+    const { start, end } = getDateRangeFromFilter(timeframe || (startDate || endDate ? 'custom' : 'all'), startDate, endDate);
+    if (start || end) {
+      const dateCond = {};
+      if (start) dateCond.$gte = start;
+      if (end) dateCond.$lte = end;
+      filterConditions.push({ date: dateCond });
     }
 
     if (search && search.trim()) {
       const regex = new RegExp(search.trim(), 'i');
-      query.$or = [{ reason: regex }, { referenceNumber: regex }, { category: regex }];
+      filterConditions.push({
+        $or: [{ title: regex }, { reason: regex }, { referenceNumber: regex }, { category: regex }, { paymentMethod: regex }],
+      });
     }
 
-    const skip = (Number(page) - 1) * Number(limit);
-    const sort = { [sortBy]: sortOrder === 'asc' ? 1 : -1 };
+    const finalQuery = filterConditions.length === 1 ? filterConditions[0] : { $and: filterConditions };
 
-    const [transactions, total] = await Promise.all([
-      Transaction.find(query).sort(sort).skip(skip).limit(Number(limit)),
-      Transaction.countDocuments(query),
-    ]);
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 20));
+    const safePage = Math.max(1, Number(page) || 1);
+    const skip = (safePage - 1) * safeLimit;
+    const safeSortBy = ALLOWED_SORT_FIELDS.includes(sortBy) ? sortBy : 'date';
+    const sort = { [safeSortBy]: sortOrder === 'asc' ? 1 : -1, createdAt: -1 };
 
-    // Calculate totals for currently matched query
-    const aggQuery = {
-      ...query,
-      user: mongoose.Types.ObjectId.isValid(req.user._id) ? new mongoose.Types.ObjectId(req.user._id) : req.user._id,
-    };
-    const summaryAggregation = await Transaction.aggregate([
-      { $match: aggQuery },
-      {
-        $group: {
-          _id: '$type',
-          totalAmount: { $sum: '$amount' },
-          count: { $sum: 1 },
+    const [rawTransactions, total, summaryAggregation] = await Promise.all([
+      Transaction.find(finalQuery).sort(sort).skip(skip).limit(safeLimit),
+      Transaction.countDocuments(finalQuery),
+      Transaction.aggregate([
+        { $match: finalQuery },
+        {
+          $group: {
+            _id: '$type',
+            totalAmount: { $sum: '$amount' },
+            count: { $sum: 1 },
+          },
         },
-      },
+      ]),
     ]);
 
     let totalCredit = 0;
@@ -155,14 +308,31 @@ const getTransactions = async (req, res) => {
       if (item._id === 'debit') totalDebit = item.totalAmount;
     });
 
+    const transactions = rawTransactions.map((tx) => {
+      const obj = tx.toObject();
+      const isOwner = String(tx.user) === String(req.user._id);
+      const mem = isFamilyScope ? memberByUserId.get(String(tx.user)) : null;
+      return {
+        ...obj,
+        title: obj.title || obj.reason || obj.category,
+        paymentMethod: obj.paymentMethod || 'UPI',
+        memberName: mem ? mem.fullName : (isOwner ? (req.user.name || 'You') : 'Family Member'),
+        memberRole: mem ? mem.role : undefined,
+        memberStatus: mem ? mem.status : undefined,
+        isOwner,
+        isReadOnly: !isOwner,
+      };
+    });
+
     res.status(200).json({
       success: true,
       transactions,
+      scope: isFamilyScope ? 'family' : 'personal',
       pagination: {
         total,
-        page: Number(page),
-        limit: Number(limit),
-        totalPages: Math.ceil(total / Number(limit)) || 1,
+        page: safePage,
+        limit: safeLimit,
+        totalPages: Math.ceil(total / safeLimit) || 1,
       },
       summary: {
         totalCredit,
@@ -176,38 +346,87 @@ const getTransactions = async (req, res) => {
   }
 };
 
-// GET Transaction by ID
+// GET Transaction by ID (Owner or Head of Family read-only)
 const getTransactionById = async (req, res) => {
   try {
-    const transaction = await Transaction.findOne({ _id: req.params.id, user: req.user._id });
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid transaction ID.' });
+    }
+
+    const transaction = await Transaction.findById(req.params.id);
     if (!transaction) {
       return res.status(404).json({ success: false, message: 'Transaction not found.' });
     }
-    res.status(200).json({ success: true, transaction });
+
+    const isOwner = String(transaction.user) === String(req.user._id);
+    if (isOwner) {
+      return res.status(200).json({
+        success: true,
+        transaction: { ...transaction.toObject(), isOwner: true, isReadOnly: false },
+      });
+    }
+
+    // Allow read-only view ONLY if requester is active Head of Family of the record's family
+    const ctx = await resolveFamilyContext(req.user, transaction.familyId || null);
+    if (ctx.authorized && ctx.workspace && ctx.isHead) {
+      const maps = getFamilyMemberMaps(ctx.members);
+      const ownerMem = maps.memberByUserId.get(String(transaction.user));
+      if (ownerMem || String(transaction.familyId || '') === String(ctx.workspace._id)) {
+        return res.status(200).json({
+          success: true,
+          transaction: {
+            ...transaction.toObject(),
+            memberName: ownerMem ? ownerMem.fullName : 'Family Member',
+            isOwner: false,
+            isReadOnly: true,
+          },
+        });
+      }
+    }
+
+    return res.status(403).json({ success: false, message: 'Access denied: You are not authorized to view this record.' });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to retrieve transaction.' });
   }
 };
 
-// UPDATE Transaction
+// UPDATE Transaction (OWNER ONLY - Head of Family CANNOT edit another member's records)
 const updateTransaction = async (req, res) => {
   try {
-    const transaction = await Transaction.findOne({ _id: req.params.id, user: req.user._id });
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid transaction ID.' });
+    }
+
+    const transaction = await Transaction.findById(req.params.id);
     if (!transaction) {
       return res.status(404).json({ success: false, message: 'Transaction not found.' });
     }
 
-    const { type, amount, date, category, reason, referenceNumber } = req.body;
+    if (String(transaction.user) !== String(req.user._id)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Read-only access: You cannot edit another family member’s transaction.',
+      });
+    }
+
+    const { type, amount, date, category, reason, title, paymentMethod, referenceNumber, notes } = req.body;
 
     if (type && ['credit', 'debit'].includes(type)) transaction.type = type;
-    if (amount !== undefined && !isNaN(amount)) transaction.amount = Number(amount);
+    if (amount !== undefined && !isNaN(amount)) {
+      if (Number(amount) <= 0) {
+        return res.status(400).json({ success: false, message: 'Amount must be positive.' });
+      }
+      transaction.amount = Number(amount);
+    }
     if (date) transaction.date = new Date(date);
     if (category) transaction.category = category.trim();
+    if (title !== undefined) transaction.title = title.trim();
     if (reason !== undefined) transaction.reason = reason.trim();
+    if (paymentMethod !== undefined) transaction.paymentMethod = paymentMethod.trim();
+    if (notes !== undefined) transaction.notes = notes.trim();
     if (referenceNumber !== undefined) transaction.referenceNumber = referenceNumber.trim();
 
     if (req.file) {
-      // Clean old attachment if exists
       if (transaction.attachmentUrl) {
         const oldPath = path.join(__dirname, '../../uploads', path.basename(transaction.attachmentUrl));
         if (fs.existsSync(oldPath)) {
@@ -224,7 +443,7 @@ const updateTransaction = async (req, res) => {
     res.status(200).json({
       success: true,
       message: 'Transaction updated successfully.',
-      transaction,
+      transaction: { ...transaction.toObject(), isOwner: true, isReadOnly: false },
     });
   } catch (err) {
     console.error('[Transactions] Update error:', err);
@@ -232,7 +451,7 @@ const updateTransaction = async (req, res) => {
   }
 };
 
-// DELETE Transaction
+// DELETE Transaction (OWNER ONLY - Head of Family CANNOT delete another member's records)
 const deleteTransaction = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
@@ -245,9 +464,20 @@ const deleteTransaction = async (req, res) => {
       return res.status(200).json({ success: true, message: 'Transaction deleted successfully (Session Mode).' });
     }
 
-    const transaction = await Transaction.findOne({ _id: req.params.id, user: req.user._id });
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid transaction ID.' });
+    }
+
+    const transaction = await Transaction.findById(req.params.id);
     if (!transaction) {
       return res.status(404).json({ success: false, message: 'Transaction not found.' });
+    }
+
+    if (String(transaction.user) !== String(req.user._id)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Read-only access: You cannot delete another family member’s transaction.',
+      });
     }
 
     if (transaction.attachmentUrl) {
@@ -283,10 +513,13 @@ const importBankStatement = async (req, res) => {
       return res.status(400).json({ success: false, message: 'No valid transaction records detected in the uploaded file.' });
     }
 
-    // Attach user id and insert records
+    const familyId = isDbReady() ? await getActiveFamilyIdForUser(req.user) : null;
+
     const docsToInsert = parsedRows.map((row) => ({
       ...row,
       user: req.user._id,
+      familyId,
+      paymentMethod: 'Bank Transfer',
       attachmentUrl: `/uploads/${req.file.filename}`,
       attachmentName: req.file.originalname,
       attachmentSize: req.file.size,
@@ -309,25 +542,55 @@ const importBankStatement = async (req, res) => {
   }
 };
 
-// EXPORT Transactions as JSON / structured data for reports
+// EXPORT Transactions
 const exportTransactions = async (req, res) => {
   try {
-    const { startDate, endDate, type } = req.query;
-    const query = { user: req.user._id };
+    const { startDate, endDate, type, scope = 'personal', familyId, memberId } = req.query;
+    let query = { user: req.user._id };
+    let memberByUserId = new Map();
 
-    if (type && ['credit', 'debit'].includes(type)) query.type = type;
+    if (scope === 'family' || familyId) {
+      const ctx = await resolveFamilyContext(req.user, familyId || null);
+      if (!ctx.authorized) {
+        return res.status(ctx.status).json({ success: false, message: ctx.message });
+      }
+      if (!ctx.isHead) {
+        return res.status(403).json({ success: false, message: 'Only Head of Family can export family-wide records.' });
+      }
+      const maps = getFamilyMemberMaps(ctx.members);
+      memberByUserId = maps.memberByUserId;
+      let targetUserId = null;
+      if (memberId && memberId !== 'all') {
+        const m = maps.memberById.get(String(memberId));
+        if (!m) return res.status(404).json({ success: false, message: 'Member not found.' });
+        targetUserId = m.userId;
+      }
+      query = buildFamilyRecordScopeQuery(ctx.workspace._id, maps.activeUserIds, targetUserId);
+    }
+
+    const clauses = [query];
+    if (type && ['credit', 'debit'].includes(type)) clauses.push({ type });
     if (startDate || endDate) {
-      query.date = {};
-      if (startDate) query.date.$gte = new Date(startDate);
+      const dCond = {};
+      if (startDate) dCond.$gte = new Date(startDate);
       if (endDate) {
         const eDate = new Date(endDate);
         eDate.setHours(23, 59, 59, 999);
-        query.date.$lte = eDate;
+        dCond.$lte = eDate;
       }
+      clauses.push({ date: dCond });
     }
 
-    const transactions = await Transaction.find(query).sort({ date: -1 });
-    res.status(200).json({ success: true, count: transactions.length, transactions });
+    const transactions = await Transaction.find(clauses.length === 1 ? clauses[0] : { $and: clauses }).sort({ date: -1 });
+    const enriched = transactions.map((tx) => {
+      const mem = memberByUserId.get(String(tx.user));
+      return {
+        ...tx.toObject(),
+        memberName: mem ? mem.fullName : (String(tx.user) === String(req.user._id) ? req.user.name : 'Member'),
+      };
+    });
+
+    res.status(200).json({ success: true, count: enriched.length, transactions: enriched });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to export transactions.' });
   }
@@ -342,4 +605,3 @@ module.exports = {
   importBankStatement,
   exportTransactions,
 };
-

@@ -17,7 +17,9 @@ import {
   Coins,
   Sparkles,
   Check,
-  ChevronRight
+  ChevronRight,
+  Lock,
+  Users
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from '../services/api';
@@ -33,6 +35,10 @@ export const RecurringPage = () => {
   const [loading, setLoading] = useState(true);
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('Active');
+  const [dueFilter, setDueFilter] = useState('all'); // 'all' | 'upcoming' | 'overdue'
+  const [scope, setScope] = useState('personal');
+  const [familyContext, setFamilyContext] = useState(null);
+  const [memberFilter, setMemberFilter] = useState('all');
 
   // Modals state
   const [showAddModal, setShowAddModal] = useState(searchParams.get('action') === 'add');
@@ -48,26 +54,50 @@ export const RecurringPage = () => {
   const [formPaymentType, setFormPaymentType] = useState('EMI');
   const [formRecurrenceType, setFormRecurrenceType] = useState('Monthly');
   const [formDueDate, setFormDueDate] = useState(new Date().toISOString().split('T')[0]);
+  const [formStartDate, setFormStartDate] = useState(new Date().toISOString().split('T')[0]);
+  const [formEndDate, setFormEndDate] = useState('');
   const [formAmount, setFormAmount] = useState('');
   const [formReason, setFormReason] = useState('');
   const [formAutoDebit, setFormAutoDebit] = useState(true);
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
 
-  // 6 Required categories
   const paymentCategories = [
     'EMI',
     'Bank Loan',
-    'Subscription',
-    'Gold Loan',
+    'Personal Loan',
     'Home Loan',
     'Car Loan',
+    'Gold Loan',
+    'Insurance',
+    'Subscription',
+    'Rent',
+    'Electricity',
+    'Other',
   ];
 
-  const recurrenceTypes = ['Daily', 'Monthly', 'Quarterly', 'Yearly'];
+  const recurrenceTypes = ['Daily', 'Weekly', 'Monthly', 'Quarterly', 'Yearly'];
 
   // Fetch recurring list
   const getCustomerKey = () => (user?.phoneNumber || '').replace(/[^0-9]/g, '').slice(-10) || user?._id || user?.id || 'customer';
+
+  useEffect(() => {
+    api.getWorkspaces()
+      .then((res) => {
+        if (res && res.success) {
+          const fam = (res.workspaces || []).find((w) => w.type === 'family' && w.isHeadOfFamily);
+          if (fam) {
+            setFamilyContext({
+              familyId: fam._id,
+              familyName: fam.name,
+              isHead: true,
+              members: fam.members || [],
+            });
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const fetchRecurring = async () => {
     try {
@@ -75,35 +105,30 @@ export const RecurringPage = () => {
       const params = {};
       if (categoryFilter !== 'All') params.paymentType = categoryFilter;
       if (statusFilter !== 'All') params.status = statusFilter;
+      if (dueFilter !== 'all') params.dueFilter = dueFilter;
+      if (scope === 'family' && familyContext?.isHead) {
+        params.scope = 'family';
+        params.familyId = familyContext.familyId;
+        if (memberFilter && memberFilter !== 'all') params.memberId = memberFilter;
+      }
 
       const res = await api.getRecurringPayments(params);
       const key = getCustomerKey();
 
       if (res && res.success && Array.isArray(res.recurringPayments)) {
-        if (res.recurringPayments.length > 0) {
+        if (res.recurringPayments.length > 0 || scope === 'family') {
           setRecurringList(res.recurringPayments);
-          localStorage.setItem(`rb_rec_${key}`, JSON.stringify(res.recurringPayments));
+          if (scope === 'personal') {
+            localStorage.setItem(`rb_rec_${key}`, JSON.stringify(res.recurringPayments));
+          }
         } else {
-          const isFilterActive = categoryFilter !== 'All' || statusFilter !== 'All';
+          const isFilterActive = categoryFilter !== 'All' || statusFilter !== 'All' || dueFilter !== 'all';
           const cached = localStorage.getItem(`rb_rec_${key}`);
           if (!isFilterActive && cached) {
             try {
               const parsed = JSON.parse(cached);
               if (Array.isArray(parsed) && parsed.length > 0) {
                 setRecurringList(parsed);
-                // Resync cached recurring records to server if server was cold-started
-                parsed.forEach((r) => {
-                  api.createRecurringPayment({
-                    title: r.title,
-                    amount: r.amount,
-                    paymentType: r.paymentType,
-                    recurrenceType: r.recurrenceType,
-                    dueDate: r.dueDate,
-                    reminderDays: r.reminderDays,
-                    reason: r.reason,
-                    autoCreateDebit: r.autoCreateDebit,
-                  }).catch(() => {});
-                });
                 return;
               }
             } catch (e) {}
@@ -115,7 +140,7 @@ export const RecurringPage = () => {
       console.error('Fetch recurring error:', err);
       const key = getCustomerKey();
       const cached = localStorage.getItem(`rb_rec_${key}`);
-      if (cached) {
+      if (cached && scope === 'personal') {
         try {
           setRecurringList(JSON.parse(cached));
         } catch (e) {}
@@ -127,7 +152,7 @@ export const RecurringPage = () => {
 
   useEffect(() => {
     fetchRecurring();
-  }, [categoryFilter, statusFilter]);
+  }, [categoryFilter, statusFilter, dueFilter, scope, memberFilter]);
 
   // First-time walkthrough
   useEffect(() => {
@@ -153,6 +178,8 @@ export const RecurringPage = () => {
     setFormPaymentType('EMI');
     setFormRecurrenceType('Monthly');
     setFormDueDate(new Date().toISOString().split('T')[0]);
+    setFormStartDate(new Date().toISOString().split('T')[0]);
+    setFormEndDate('');
     setFormAmount('');
     setFormReason('');
     setFormAutoDebit(true);
@@ -167,13 +194,13 @@ export const RecurringPage = () => {
   };
 
   const handleOpenEdit = (item) => {
+    if (item.isReadOnly) return;
     setSelectedItem(item);
     setIsEditing(true);
     setFormTitle(item.title || '');
     setFormPaymentType(item.paymentType || 'EMI');
     setFormRecurrenceType(item.recurrenceType || 'Monthly');
 
-    // Safe date parsing to prevent RangeError
     const rawDate = item.nextDueDate || item.dueDate;
     let formattedDate = new Date().toISOString().split('T')[0];
     if (rawDate) {
@@ -185,6 +212,8 @@ export const RecurringPage = () => {
       } catch (e) {}
     }
     setFormDueDate(formattedDate);
+    setFormStartDate(item.startDate ? new Date(item.startDate).toISOString().split('T')[0] : formattedDate);
+    setFormEndDate(item.endDate ? new Date(item.endDate).toISOString().split('T')[0] : '');
     setFormAmount(item.amount !== undefined ? String(item.amount) : '');
     setFormReason(item.reason || '');
     setFormAutoDebit(item.autoCreateDebit !== false);
@@ -213,6 +242,8 @@ export const RecurringPage = () => {
         paymentType: formPaymentType,
         recurrenceType: formRecurrenceType,
         dueDate: formDueDate,
+        startDate: formStartDate || formDueDate,
+        endDate: formEndDate || null,
         amount: Number(formAmount),
         reason: formReason.trim(),
         autoCreateDebit: formAutoDebit,
@@ -402,6 +433,77 @@ export const RecurringPage = () => {
         </div>
       </div>
 
+      {/* Head of Family Scope Bar */}
+      {familyContext?.isHead && (
+        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-purple-50 to-white border border-purple-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-brand-600 text-white flex items-center justify-center shrink-0">
+              <Users className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-extrabold text-slate-900">
+                Family Recurring Payments ({familyContext.familyName})
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Inspect all members’ EMIs, loans, insurance & subscriptions (read-only for other members).
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => { setScope('personal'); setMemberFilter('all'); }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                scope === 'personal' ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200 text-slate-600'
+              }`}
+            >
+              My Schedules
+            </button>
+            <button
+              onClick={() => setScope('family')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                scope === 'family' ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200 text-slate-600'
+              }`}
+            >
+              All Family Schedules
+            </button>
+
+            {scope === 'family' && (
+              <select
+                value={memberFilter}
+                onChange={(e) => setMemberFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl border border-purple-200 text-xs font-semibold text-brand-700 bg-white"
+              >
+                <option value="all">All Members</option>
+                {(familyContext.members || []).map((m) => (
+                  <option key={m._id} value={m._id}>{m.fullName || m.name}</option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Due & Status Filter Row */}
+      <div className="flex flex-wrap items-center gap-2">
+        {[
+          { id: 'all', label: 'All Schedules' },
+          { id: 'upcoming', label: 'Upcoming (7 days)' },
+          { id: 'overdue', label: 'Overdue' },
+        ].map((df) => (
+          <button
+            key={df.id}
+            onClick={() => setDueFilter(df.id)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+              dueFilter === df.id
+                ? 'bg-slate-900 text-white'
+                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            {df.label}
+          </button>
+        ))}
+      </div>
+
       {/* Category Pills Filter */}
       <div id="rec-categories" className="flex items-center gap-2 overflow-x-auto pb-1">
         <button
@@ -497,27 +599,42 @@ export const RecurringPage = () => {
                       >
                         <History className="w-4 h-4" />
                       </button>
-                      <button
-                        onClick={() => handleOpenEdit(item)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-brand-700 hover:bg-brand-50"
-                        title="Edit"
-                      >
-                        <Edit3 className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => handleDeleteRecurring(item._id)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                        title="Delete"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {!item.isReadOnly ? (
+                        <>
+                          <button
+                            onClick={() => handleOpenEdit(item)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-brand-700 hover:bg-brand-50"
+                            title="Edit"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteRecurring(item._id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                            title="Delete"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold">
+                          <Lock className="w-3 h-3" /> Read-Only
+                        </span>
+                      )}
                     </div>
                   </div>
 
                   {/* Title and Amount */}
-                  <h3 className="text-base font-bold text-slate-900 mt-3 truncate" title={item.title}>
-                    {item.title}
-                  </h3>
+                  <div className="flex items-center justify-between gap-2 mt-3">
+                    <h3 className="text-base font-bold text-slate-900 truncate" title={item.title}>
+                      {item.title}
+                    </h3>
+                    {scope === 'family' && item.memberName && (
+                      <span className="px-2 py-0.5 rounded-full bg-purple-50 border border-purple-100 text-[10px] font-bold text-brand-700 shrink-0">
+                        {item.memberName}
+                      </span>
+                    )}
+                  </div>
                   <div className="mt-1 flex items-baseline gap-1">
                     <span className="text-2xl font-black text-slate-900">
                       {formatCurrency(item.amount)}
@@ -567,15 +684,21 @@ export const RecurringPage = () => {
                         : `Due in ${item.diffDays} days`}
                     </span>
 
-                    {/* Mark as Paid Button */}
-                    <button
-                      onClick={() => handleMarkAsPaid(item)}
-                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-1 hover:scale-102"
-                      title="Records debit expense and advances next due date"
-                    >
-                      <Check className="w-3.5 h-3.5 text-white stroke-[2.5]" />
-                      <span>Mark as Paid</span>
-                    </button>
+                    {/* Mark as Paid Button (Owner Only) */}
+                    {!item.isReadOnly ? (
+                      <button
+                        onClick={() => handleMarkAsPaid(item)}
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-1 hover:scale-102"
+                        title="Records debit expense and advances next due date"
+                      >
+                        <Check className="w-3.5 h-3.5 text-white stroke-[2.5]" />
+                        <span>Mark as Paid</span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-1">
+                        <Lock className="w-3 h-3" /> Owner managed
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -586,8 +709,8 @@ export const RecurringPage = () => {
 
       {/* Add / Edit Recurring Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-2xl border border-brand-200 max-w-lg w-full overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-brand-200 max-w-lg w-full max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
             {/* Header */}
             <div className="bg-gradient-to-r from-brand-700 via-brand-600 to-brand-800 p-5 text-white flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -702,6 +825,32 @@ export const RecurringPage = () => {
                 </div>
               </div>
 
+              {/* Start Date & End Date */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Start Date
+                  </label>
+                  <input
+                    type="date"
+                    value={formStartDate}
+                    onChange={(e) => setFormStartDate(e.target.value)}
+                    className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500 text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    End Date (Optional)
+                  </label>
+                  <input
+                    type="date"
+                    value={formEndDate}
+                    onChange={(e) => setFormEndDate(e.target.value)}
+                    className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500 text-slate-900"
+                  />
+                </div>
+              </div>
+
               {/* Reason / Notes */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
@@ -753,8 +902,8 @@ export const RecurringPage = () => {
 
       {/* Payment History Modal */}
       {showHistoryModal && selectedItem && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-2xl border border-brand-200 max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-brand-200 max-w-md w-full max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
             <div className="bg-gradient-to-r from-brand-700 via-brand-600 to-brand-800 p-5 text-white flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-white">Payment History</h3>

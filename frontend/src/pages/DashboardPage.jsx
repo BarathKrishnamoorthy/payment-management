@@ -56,6 +56,7 @@ import {
 export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecurring }) => {
   const { user, setModuleTutorialDone } = useAuth();
   const [data, setData] = useState(null);
+  const [familyDash, setFamilyDash] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showTour, setShowTour] = useState(false);
 
@@ -183,6 +184,16 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
 
         setData(enrichedData);
         localStorage.setItem(`rb_dash_${key}`, JSON.stringify(enrichedData));
+
+        if (res.familyContext?.isHeadOfFamily && res.familyContext?.familyId) {
+          api.getFamilySummary(res.familyContext.familyId, { timeframe: 'month' })
+            .then((fRes) => {
+              if (fRes && fRes.success) setFamilyDash(fRes);
+            })
+            .catch(() => {});
+        } else {
+          setFamilyDash(null);
+        }
       }
     } catch (err) {
       console.error('Error fetching dashboard summary:', err);
@@ -387,6 +398,55 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
           </button>
         </div>
       </div>
+
+      {/* Head of Family Live Snapshot Banner (shown when logged in as Head of Family) */}
+      {data?.familyContext?.isHeadOfFamily && familyDash?.cards && (
+        <div className="p-5 rounded-3xl bg-gradient-to-r from-brand-900 via-brand-800 to-purple-950 text-white shadow-lg border border-purple-700/40">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+            <div>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 text-[10px] font-black uppercase">
+                Head of Family • This Month
+              </span>
+              <h2 className="text-lg font-black text-white mt-1">
+                {data.familyContext.familyName} — Family Financial Overview
+              </h2>
+            </div>
+            <button
+              onClick={() => setActivePage('family')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-brand-900 hover:bg-purple-50 text-xs font-extrabold shadow-sm self-start sm:self-center"
+            >
+              <span>Open Full Family Dashboard</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="p-3 rounded-2xl bg-white/10 border border-white/15">
+              <span className="text-[10px] text-brand-200 block">Family Income</span>
+              <span className="text-base font-black text-emerald-300">{formatCurrency(familyDash.cards.totalFamilyIncome)}</span>
+            </div>
+            <div className="p-3 rounded-2xl bg-white/10 border border-white/15">
+              <span className="text-[10px] text-brand-200 block">Family Expenses</span>
+              <span className="text-base font-black text-rose-300">{formatCurrency(familyDash.cards.totalFamilyExpenses)}</span>
+            </div>
+            <div className="p-3 rounded-2xl bg-white/10 border border-white/15">
+              <span className="text-[10px] text-brand-200 block">Recurring Dues</span>
+              <span className="text-base font-black text-white">{formatCurrency(familyDash.cards.totalRecurringPayments)}</span>
+            </div>
+            <div className="p-3 rounded-2xl bg-white/10 border border-white/15">
+              <span className="text-[10px] text-brand-200 block">Family Budget</span>
+              <span className="text-base font-black text-white">{formatCurrency(familyDash.cards.totalFamilyBudget)}</span>
+            </div>
+            <div className="p-3 rounded-2xl bg-white/10 border border-white/15">
+              <span className="text-[10px] text-brand-200 block">Remaining Budget</span>
+              <span className="text-base font-black text-emerald-300">{formatCurrency(familyDash.cards.remainingBudget)}</span>
+            </div>
+            <div className="p-3 rounded-2xl bg-white/10 border border-white/15">
+              <span className="text-[10px] text-brand-200 block">Members</span>
+              <span className="text-base font-black text-white">{familyDash.cards.totalFamilyMembers} Active</span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 4 Top Metric Cards (Horizontal Row) */}
       <div id="dash-metrics" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

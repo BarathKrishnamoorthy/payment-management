@@ -210,10 +210,27 @@ export const MobileAPI = {
     return handleRes(res);
   },
 
+  markNotificationRead: async (id: string) => {
+    const res = await fetch(`${currentApiUrl}/notifications/${id}/read`, {
+      method: 'PUT',
+      headers: getHeaders(),
+    });
+    return handleRes(res);
+  },
+
   markAllNotificationsRead: async () => {
     const res = await fetch(`${currentApiUrl}/notifications/mark-all-read`, {
       method: 'POST',
       headers: getHeaders(),
+    });
+    return handleRes(res);
+  },
+
+  registerPushToken: async (pushToken: string) => {
+    const res = await fetch(`${currentApiUrl}/notifications/register-token`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ pushToken }),
     });
     return handleRes(res);
   },
@@ -268,11 +285,29 @@ export const MobileAPI = {
     return handleRes(res);
   },
 
-  createFamilyWorkspace: async (name: string, members: Array<{ mobileNumber: string; role?: string; name?: string }>) => {
+  createFamilyWorkspace: async (name: string) => {
     const res = await fetch(`${currentApiUrl}/workspaces/family`, {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ name, members }),
+      body: JSON.stringify({ name }),
+    });
+    return handleRes(res);
+  },
+
+  sendFamilyInvitation: async (
+    workspaceId: string,
+    data: {
+      fullName?: string;
+      recipientEmail?: string;
+      recipientMobile?: string;
+      relationship: string;
+      message?: string;
+    }
+  ) => {
+    const res = await fetch(`${currentApiUrl}/workspaces/family/${workspaceId}/invitations`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(data),
     });
     return handleRes(res);
   },
@@ -280,17 +315,67 @@ export const MobileAPI = {
   inviteFamilyMember: async (
     workspaceId: string,
     mobileNumber: string,
-    role?: string,
+    _role?: string,
     name?: string,
     relationship?: string,
-    email?: string,
-    monthlyBudget?: number,
-    notes?: string
+    email?: string
   ) => {
-    const res = await fetch(`${currentApiUrl}/workspaces/family/${workspaceId}/members`, {
+    const res = await fetch(`${currentApiUrl}/workspaces/family/${workspaceId}/invitations`, {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ mobileNumber, role, name, relationship, email, monthlyBudget, notes }),
+      body: JSON.stringify({
+        fullName: name,
+        recipientMobile: mobileNumber,
+        recipientEmail: email,
+        relationship: relationship || 'Other',
+      }),
+    });
+    return handleRes(res);
+  },
+
+  getFamilyInvitations: async (workspaceId: string, status?: string) => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    const res = await fetch(`${currentApiUrl}/workspaces/family/${workspaceId}/invitations${qs}`, {
+      headers: getHeaders(),
+    });
+    return handleRes(res);
+  },
+
+  getMyInvitations: async () => {
+    const res = await fetch(`${currentApiUrl}/workspaces/invitations/my`, {
+      headers: getHeaders(),
+    });
+    return handleRes(res);
+  },
+
+  acceptFamilyInvitation: async (invitationId: string) => {
+    const res = await fetch(`${currentApiUrl}/workspaces/invitations/${invitationId}/accept`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+    return handleRes(res);
+  },
+
+  rejectFamilyInvitation: async (invitationId: string) => {
+    const res = await fetch(`${currentApiUrl}/workspaces/invitations/${invitationId}/reject`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+    return handleRes(res);
+  },
+
+  resendFamilyInvitation: async (workspaceId: string, invitationId: string) => {
+    const res = await fetch(`${currentApiUrl}/workspaces/family/${workspaceId}/invitations/${invitationId}/resend`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+    return handleRes(res);
+  },
+
+  cancelFamilyInvitation: async (workspaceId: string, invitationId: string) => {
+    const res = await fetch(`${currentApiUrl}/workspaces/family/${workspaceId}/invitations/${invitationId}/cancel`, {
+      method: 'POST',
+      headers: getHeaders(),
     });
     return handleRes(res);
   },
@@ -300,6 +385,15 @@ export const MobileAPI = {
       method: 'PUT',
       headers: getHeaders(),
       body: JSON.stringify(data),
+    });
+    return handleRes(res);
+  },
+
+  updateFamilyMemberStatus: async (workspaceId: string, memberId: string, status: 'active' | 'inactive') => {
+    const res = await fetch(`${currentApiUrl}/workspaces/family/${workspaceId}/members/${memberId}/status`, {
+      method: 'PATCH',
+      headers: getHeaders(),
+      body: JSON.stringify({ status }),
     });
     return handleRes(res);
   },
@@ -328,8 +422,10 @@ export const MobileAPI = {
     return handleRes(res);
   },
 
-  getFamilySummary: async (workspaceId: string) => {
-    const res = await fetch(`${currentApiUrl}/workspaces/family/${workspaceId}/summary`, { headers: getHeaders() });
+  getFamilySummary: async (workspaceId: string, params: Record<string, string> = {}) => {
+    const query = new URLSearchParams(params).toString();
+    const qs = query ? `?${query}` : '';
+    const res = await fetch(`${currentApiUrl}/workspaces/family/${workspaceId}/summary${qs}`, { headers: getHeaders() });
     return handleRes(res);
   },
 

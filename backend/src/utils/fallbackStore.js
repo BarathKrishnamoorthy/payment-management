@@ -195,6 +195,22 @@ module.exports = {
     return memoryUsers.get(cleanPhone);
   },
 
+  getUserByIdExact: (id) => {
+    const stringId = String(id || '');
+    if (memoryUsers.has(stringId)) return memoryUsers.get(stringId);
+    for (const u of memoryUsers.values()) {
+      if (String(u._id) === stringId) {
+        memoryUsers.set(stringId, u);
+        return u;
+      }
+    }
+    const cleanPhone = stringId.replace(/[^0-9]/g, '').slice(-10);
+    if (cleanPhone && cleanPhone.length === 10 && memoryUsers.has(cleanPhone)) {
+      return memoryUsers.get(cleanPhone);
+    }
+    return null;
+  },
+
   getUserById: (id) => {
     const stringId = String(id || '');
 

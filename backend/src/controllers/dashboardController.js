@@ -3,6 +3,7 @@ const Transaction = require('../models/Transaction');
 const RecurringPayment = require('../models/RecurringPayment');
 const Notification = require('../models/Notification');
 const fallbackStore = require('../utils/fallbackStore');
+const { resolveFamilyContext } = require('../utils/familyAuth');
 
 const getDashboardSummary = async (req, res) => {
   try {
@@ -19,7 +20,7 @@ const getDashboardSummary = async (req, res) => {
 
     // 1. Calculate Total Income, Total Expenses, Balance
     const summaryAgg = await Transaction.aggregate([
-      { $match: { user: userId } },
+      { $match: { user: userId, type: { $in: ['credit', 'debit'] } } },
       {
         $group: {
           _id: '$type',
@@ -47,6 +48,7 @@ const getDashboardSummary = async (req, res) => {
       {
         $match: {
           user: userId,
+          type: { $in: ['credit', 'debit'] },
           date: { $gte: startOfMonth, $lte: endOfMonth },
         },
       },
@@ -71,6 +73,7 @@ const getDashboardSummary = async (req, res) => {
       {
         $match: {
           user: userId,
+          type: { $in: ['credit', 'debit'] },
           date: { $gte: sixMonthsAgo, $lte: endOfMonth },
         },
       },
@@ -87,7 +90,6 @@ const getDashboardSummary = async (req, res) => {
       { $sort: { '_id.year': 1, '_id.month': 1 } },
     ]);
 
-    // Format 6 months chart data
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const monthlyMap = {};
 
@@ -127,8 +129,6 @@ const getDashboardSummary = async (req, res) => {
 
     // 5. Upcoming Recurring Payments
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-
-    // Fetch active recurring payments for this user
     const recurringDues = await RecurringPayment.find({
       user: userId,
       status: 'Active',
@@ -136,16 +136,7 @@ const getDashboardSummary = async (req, res) => {
 
     const allMappedPayments = recurringDues.map((item) => {
       const rawDate = item.nextDueDate || item.dueDate;
-      let itemDue;
-      if (typeof rawDate === 'string' && /^\d{2}-\d{2}-\d{4}$/.test(rawDate)) {
-        const [d, m, y] = rawDate.split('-');
-        itemDue = new Date(Number(y), Number(m) - 1, Number(d));
-      } else if (typeof rawDate === 'string' && /^\d{2}\/\d{2}\/\d{4}$/.test(rawDate)) {
-        const [d, m, y] = rawDate.split('/');
-        itemDue = new Date(Number(y), Number(m) - 1, Number(d));
-      } else {
-        itemDue = new Date(rawDate);
-      }
+      const itemDue = new Date(rawDate);
       const itemDay = new Date(itemDue.getFullYear(), itemDue.getMonth(), itemDue.getDate());
       const diffDays = Math.round((itemDay.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
@@ -168,21 +159,19 @@ const getDashboardSummary = async (req, res) => {
       };
     });
 
-    // Rule: "show the upcoming recurring before 3 days to due date and then hide it"
-    // Only display payments within 3 days of due date (diffDays <= 3).
-    // Payments with diffDays > 3 are hidden until they enter the 3-day window.
     const upcomingPayments = allMappedPayments.filter((p) => p.diffDays <= 3);
-
-    // Payments due today specifically
     const dueToday = allMappedPayments.filter((p) => p.isDueToday);
 
     // 6. Recent Transactions (last 6)
-    const recentTransactions = await Transaction.find({ user: userId })
+    const recentTransactions = await Transaction.find({ user: userId, type: { $in: ['credit', 'debit'] } })
       .sort({ date: -1, createdAt: -1 })
       .limit(6);
 
     // 7. Unread notifications count
     const unreadNotifications = await Notification.countDocuments({ user: userId, isRead: false });
+
+    // 8. Family Role Context
+    const famCtx = await resolveFamilyContext(req.user);
 
     res.status(200).json({
       success: true,
@@ -196,7 +185,7 @@ const getDashboardSummary = async (req, res) => {
       },
       chartData,
       categoryExpenses: categoryAgg,
-      upcomingPayments, // Filtered to diffDays <= 3
+      upcomingPayments,
       allUpcomingPayments: allMappedPayments,
       activeSchedulesCount: recurringDues.length,
       dueWithin3DaysCount: upcomingPayments.length,
@@ -204,6 +193,15 @@ const getDashboardSummary = async (req, res) => {
       dueToday,
       recentTransactions,
       unreadNotifications,
+      familyContext: famCtx.workspace
+        ? {
+            hasFamily: true,
+            familyId: famCtx.workspace._id,
+            familyName: famCtx.workspace.name,
+            role: famCtx.role,
+            isHeadOfFamily: famCtx.isHead,
+          }
+        : { hasFamily: false, isHeadOfFamily: false },
     });
   } catch (err) {
     console.error('[Dashboard] Summary error:', err);
@@ -217,4 +215,3 @@ const getDashboardSummary = async (req, res) => {
 };
 
 module.exports = { getDashboardSummary };
-
