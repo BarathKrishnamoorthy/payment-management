@@ -42,6 +42,26 @@ const userSchema = new mongoose.Schema(
     otpExpiry: {
       type: Date,
     },
+    isPhoneVerified: {
+      type: Boolean,
+      default: true,
+    },
+    phoneVerifiedAt: {
+      type: Date,
+      default: Date.now,
+    },
+    smsPreferences: {
+      enabled: { type: Boolean, default: true },
+      recurringEnabled: { type: Boolean, default: true },
+      recurring3DaysBefore: { type: Boolean, default: true },
+      recurringDueToday: { type: Boolean, default: true },
+      budgetReached: { type: Boolean, default: true },
+      budgetExceeded: { type: Boolean, default: true },
+      consentAccepted: { type: Boolean, default: true },
+      dndAcknowledged: { type: Boolean, default: false },
+      consentUpdatedAt: { type: Date, default: Date.now },
+      timezone: { type: String, default: 'Asia/Kolkata' },
+    },
     // Track completed walkthrough tutorials per module
     tutorialStatus: {
       dashboard: { type: Boolean, default: false },

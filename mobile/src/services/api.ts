@@ -537,4 +537,34 @@ export const MobileAPI = {
     });
     return handleRes(res);
   },
+
+  // SMS Notification Preferences & Logs
+  getSmsPreferences: async () => {
+    const res = await fetch(`${currentApiUrl}/profile/sms-preferences`, { headers: getHeaders() });
+    return handleRes(res);
+  },
+
+  updateSmsPreferences: async (data: {
+    enabled?: boolean;
+    recurringEnabled?: boolean;
+    recurring3DaysBefore?: boolean;
+    recurringDueToday?: boolean;
+    budgetReached?: boolean;
+    budgetExceeded?: boolean;
+    consentAccepted?: boolean;
+    dndAcknowledged?: boolean;
+    timezone?: string;
+  }) => {
+    const res = await fetch(`${currentApiUrl}/profile/sms-preferences`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify(data),
+    });
+    return handleRes(res);
+  },
+
+  getSmsNotificationLogs: async (limit = 15) => {
+    const res = await fetch(`${currentApiUrl}/notifications/sms-logs?limit=${limit}`, { headers: getHeaders() });
+    return handleRes(res);
+  },
 };

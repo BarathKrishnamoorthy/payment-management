@@ -13,9 +13,13 @@ import {
   Mail,
   AlertCircle,
   Save,
-  Lock
+  Lock,
+  MessageSquare,
+  BellRing,
+  Clock
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { api } from '../services/api';
 
 export const ProfilePage = () => {
   const { user, updateProfile, resetAllTutorials, logout } = useAuth();
@@ -28,6 +32,65 @@ export const ProfilePage = () => {
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
+
+  // Automated SMS Notification Preferences
+  const [smsVerified, setSmsVerified] = useState(true);
+  const [smsPrefs, setSmsPrefs] = useState({
+    enabled: true,
+    recurringEnabled: true,
+    recurring3DaysBefore: true,
+    recurringDueToday: true,
+    budgetReached: true,
+    budgetExceeded: true,
+    consentAccepted: true,
+    dndAcknowledged: false,
+    timezone: 'Asia/Kolkata',
+  });
+  const [savingSms, setSavingSms] = useState(false);
+  const [smsLogs, setSmsLogs] = useState([]);
+  const [showSmsLogs, setShowSmsLogs] = useState(false);
+
+  React.useEffect(() => {
+    api.getSmsPreferences()
+      .then((res) => {
+        if (res && res.success) {
+          setSmsVerified(res.isPhoneVerified !== false);
+          if (res.smsPreferences) {
+            setSmsPrefs((prev) => ({ ...prev, ...res.smsPreferences }));
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleToggleSmsPref = async (patch) => {
+    const nextPrefs = { ...smsPrefs, ...patch };
+    setSmsPrefs(nextPrefs);
+    setSavingSms(true);
+    setError('');
+    setMsg('');
+    try {
+      const res = await api.updateSmsPreferences(nextPrefs);
+      if (res && res.success) {
+        if (res.smsPreferences) setSmsPrefs((prev) => ({ ...prev, ...res.smsPreferences }));
+        setMsg('SMS notification preferences saved.');
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to update SMS preferences.');
+    } finally {
+      setSavingSms(false);
+    }
+  };
+
+  const handleToggleSmsLogs = async () => {
+    if (!showSmsLogs) {
+      try {
+        const res = await api.getSmsNotificationLogs(10);
+        if (res && res.success) setSmsLogs(res.logs || []);
+      } catch (e) { /* ignore */ }
+    }
+    setShowSmsLogs((prev) => !prev);
+  };
 
   const handleSaveProfile = async (e) => {
     e.preventDefault();
@@ -272,6 +335,180 @@ export const ProfilePage = () => {
               </button>
             </div>
           </form>
+        )}
+      </div>
+
+      {/* Automated SMS Notification Preferences & Consent */}
+      <div className="bg-white rounded-3xl border border-brand-100 shadow-purple-sm p-5 sm:p-8 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-purple-100 text-brand-700 flex items-center justify-center shrink-0">
+              <MessageSquare className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-slate-900">Automated SMS Notifications</h3>
+              <p className="text-xs text-slate-500">
+                Receive automatic SMS alerts for due payments and budget limits even when offline.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span className="text-xs font-mono font-bold text-slate-700 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200">
+              +91 {user?.phoneNumber || 'Not set'}
+            </span>
+            <span
+              className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase flex items-center gap-1 ${
+                smsVerified ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              <ShieldCheck className="w-3 h-3" />
+              {smsVerified ? 'Verified Number' : 'Unverified (SMS Blocked)'}
+            </span>
+          </div>
+        </div>
+
+        {!smsVerified && (
+          <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Your mobile number is currently unverified. Please sign in via OTP verification to enable automated SMS delivery.
+            </span>
+          </div>
+        )}
+
+        <div className="space-y-3">
+          {[
+            {
+              key: 'enabled',
+              title: 'Enable All Automated SMS Alerts',
+              desc: 'Master switch controlling all transactional ERM SMS alerts to your verified mobile.',
+              bold: true,
+            },
+            {
+              key: 'recurringEnabled',
+              title: 'Recurring Payment SMS Reminders',
+              desc: 'Receive reminders for your personal active loans, EMIs, subscriptions, and bills.',
+              disabled: !smsPrefs.enabled,
+            },
+            {
+              key: 'recurring3DaysBefore',
+              title: '3 Days Before Due Date Reminder',
+              desc: 'Sent automatically 3 calendar days prior to each scheduled payment date.',
+              disabled: !smsPrefs.enabled || !smsPrefs.recurringEnabled,
+            },
+            {
+              key: 'recurringDueToday',
+              title: 'Payment Due Today Reminder',
+              desc: 'Sent automatically on the actual recurring payment date.',
+              disabled: !smsPrefs.enabled || !smsPrefs.recurringEnabled,
+            },
+            {
+              key: 'budgetReached',
+              title: 'Budget Limit Reached (100%) Alert',
+              desc: 'Sent once per budget period when your spending reaches 100% of your limit.',
+              disabled: !smsPrefs.enabled,
+            },
+            {
+              key: 'budgetExceeded',
+              title: 'Budget Limit Exceeded (>100%) Alert',
+              desc: 'Sent once per budget period when your spending exceeds your configured limit.',
+              disabled: !smsPrefs.enabled,
+            },
+          ].map((item) => (
+            <label
+              key={item.key}
+              className={`flex items-center justify-between gap-4 p-3.5 rounded-2xl border transition-colors ${
+                item.disabled
+                  ? 'bg-slate-50/70 border-slate-100 opacity-60 cursor-not-allowed'
+                  : 'bg-brand-50/30 border-brand-100 hover:bg-brand-50/60 cursor-pointer'
+              }`}
+            >
+              <div className="min-w-0">
+                <p className={`text-xs ${item.bold ? 'font-extrabold text-brand-900' : 'font-bold text-slate-800'}`}>
+                  {item.title}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">{item.desc}</p>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(smsPrefs[item.key])}
+                disabled={Boolean(item.disabled) || savingSms}
+                onChange={(e) => handleToggleSmsPref({ [item.key]: e.target.checked })}
+                className="w-4 h-4 accent-brand-600 rounded shrink-0 cursor-pointer"
+              />
+            </label>
+          ))}
+        </div>
+
+        {/* SMS Consent & DND Notice */}
+        <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2.5">
+          <label className="flex items-start gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(smsPrefs.consentAccepted)}
+              disabled={savingSms}
+              onChange={(e) => handleToggleSmsPref({ consentAccepted: e.target.checked })}
+              className="w-4 h-4 accent-brand-600 rounded mt-0.5 shrink-0"
+            />
+            <span className="text-[11px] text-slate-600 leading-relaxed">
+              <strong className="text-slate-800">Transactional SMS Consent:</strong> I authorize Every Rupee Matters (ERM) to send automated transactional reminders for my own recurring payments and budget thresholds to my verified mobile number. I understand standard carrier/DND regulations apply to transactional alerts.
+            </span>
+          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="text-[10px] text-slate-400">
+              Timezone: <strong className="text-slate-600">{smsPrefs.timezone || 'Asia/Kolkata'}</strong> • Private to your own account only
+            </span>
+            <button
+              type="button"
+              onClick={handleToggleSmsLogs}
+              className="text-xs font-bold text-brand-700 hover:underline flex items-center gap-1"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              {showSmsLogs ? 'Hide SMS History' : 'View Recent SMS Logs'}
+            </button>
+          </div>
+        </div>
+
+        {showSmsLogs && (
+          <div className="space-y-2 pt-1">
+            <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+              Recent Automated SMS Deliveries
+            </h4>
+            {smsLogs.length === 0 ? (
+              <p className="text-xs text-slate-400 py-3">No automated SMS alerts recorded yet.</p>
+            ) : (
+              <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                {smsLogs.map((log) => (
+                  <div
+                    key={log._id}
+                    className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 text-xs flex flex-col gap-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800 capitalize">
+                        {String(log.notificationType || '').replace(/_/g, ' ')} ({log.occurrenceDate})
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                          log.status === 'sent'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : log.status === 'failed'
+                            ? 'bg-rose-100 text-rose-700'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {log.status}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600">{log.message}</p>
+                    <span className="text-[10px] text-slate-400">
+                      To: {log.phoneNumber} • {new Date(log.sentAt || log.createdAt).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </div>
 

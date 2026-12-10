@@ -77,7 +77,7 @@ const recurringPaymentSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['Active', 'Paused', 'Completed'],
+      enum: ['Active', 'Paused', 'Completed', 'Cancelled'],
       default: 'Active',
     },
     nextDueDate: {

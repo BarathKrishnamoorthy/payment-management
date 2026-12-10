@@ -8,6 +8,7 @@ const {
   getFamilyMemberMaps,
   buildFamilyRecordScopeQuery,
 } = require('../utils/familyAuth');
+const { computeNextDueDate, evaluateBudgetSmsAlerts } = require('../services/notificationService');
 
 const isDbReady = () => mongoose.connection.readyState === 1;
 
@@ -26,31 +27,6 @@ const VALID_PAYMENT_TYPES = [
 ];
 
 const VALID_RECURRENCES = ['Daily', 'Weekly', 'Monthly', 'Quarterly', 'Yearly'];
-
-// Helper to advance date by recurrence type
-const computeNextDueDate = (fromDate, recurrenceType) => {
-  const next = new Date(fromDate);
-  switch (recurrenceType) {
-    case 'Daily':
-      next.setDate(next.getDate() + 1);
-      break;
-    case 'Weekly':
-      next.setDate(next.getDate() + 7);
-      break;
-    case 'Monthly':
-      next.setMonth(next.getMonth() + 1);
-      break;
-    case 'Quarterly':
-      next.setMonth(next.getMonth() + 3);
-      break;
-    case 'Yearly':
-      next.setFullYear(next.getFullYear() + 1);
-      break;
-    default:
-      next.setMonth(next.getMonth() + 1);
-  }
-  return next;
-};
 
 const parseFlexibleDate = (rawDate) => {
   if (!rawDate) return null;
@@ -384,7 +360,7 @@ const updateRecurringPayment = async (req, res) => {
         if (recurrenceType && VALID_RECURRENCES.includes(recurrenceType)) recurring.recurrenceType = recurrenceType;
         if (amount !== undefined && !isNaN(amount)) recurring.amount = Number(amount);
         if (reason !== undefined) recurring.reason = reason.trim();
-        if (status && ['Active', 'Paused', 'Completed'].includes(status)) recurring.status = status;
+        if (status && ['Active', 'Paused', 'Completed', 'Cancelled'].includes(status)) recurring.status = status;
         if (autoCreateDebit !== undefined) recurring.autoCreateDebit = Boolean(autoCreateDebit);
         if (startDate) {
           const ps = parseFlexibleDate(startDate);
@@ -548,6 +524,15 @@ const markAsPaid = async (req, res) => {
       });
 
       await recurring.save();
+
+      if (createdTxn) {
+        await evaluateBudgetSmsAlerts({
+          userId: req.user._id,
+          familyId: createdTxn.familyId || recurring.familyId,
+          category: createdTxn.category,
+          txDate: createdTxn.date || paidDate,
+        });
+      }
 
       return res.status(200).json({
         success: true,

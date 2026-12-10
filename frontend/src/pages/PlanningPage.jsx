@@ -62,6 +62,7 @@ export const PlanningPage = () => {
   const [depositing, setDepositing] = useState(false);
 
   const categoriesList = [
+    'Overall',
     'Food & Dining',
     'Shopping',
     'Utilities',
@@ -627,7 +628,7 @@ export const PlanningPage = () => {
                   <h3 className="text-base font-bold text-slate-900">
                     {editingBudget ? 'Edit Category Budget' : 'Set Category Budget'}
                   </h3>
-                  <p className="text-xs text-slate-500">Configure monthly or yearly spending limits</p>
+                  <p className="text-xs text-slate-500">Configure daily, weekly, monthly or yearly spending limits</p>
                 </div>
               </div>
               <button onClick={() => setShowBudgetModal(false)} className="text-slate-400 hover:text-slate-700 text-lg font-bold">✕</button>
@@ -665,6 +666,8 @@ export const PlanningPage = () => {
                     onChange={(e) => setBudgetPeriod(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500 text-xs text-slate-800 bg-white"
                   >
+                    <option value="daily">Daily</option>
+                    <option value="weekly">Weekly</option>
                     <option value="monthly">Monthly</option>
                     <option value="yearly">Yearly</option>
                   </select>

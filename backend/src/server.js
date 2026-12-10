@@ -12,7 +12,10 @@ dotenv.config();
 
 const { connectDB } = require('./config/db');
 const { notFound, errorHandler } = require('./middleware/errorMiddleware');
-const { checkAndSendRecurringNotifications } = require('./services/notificationService');
+const {
+  checkAndSendRecurringNotifications,
+  retryFailedSmsNotifications,
+} = require('./services/notificationService');
 
 // Import Routes
 const authRoutes = require('./routes/authRoutes');
@@ -103,15 +106,23 @@ app.use('/api/planning', planningRoutes);
 app.use('/api/loans', loanRoutes);
 app.use('/api/admin', adminRoutes);
 
-// Daily Cron Job for Recurring Payment Due-Date Reminders (Only on persistent server, not serverless)
+// Daily Cron Job for Recurring Payment Due-Date Reminders & SMS Retries (Only on persistent server)
 if (process.env.VERCEL !== '1') {
-  cron.schedule('0 9 * * *', async () => {
-    console.log('[Cron] Running daily morning check for recurring payments due today...');
-    await checkAndSendRecurringNotifications();
-  });
+  const cronSchedule = process.env.SMS_CRON_SCHEDULE || '0 9 * * *';
+  const cronTz = process.env.APP_TIMEZONE || 'Asia/Kolkata';
+  cron.schedule(
+    cronSchedule,
+    async () => {
+      console.log(`[Cron] Running scheduled recurring payment & SMS notification check (${cronTz})...`);
+      await checkAndSendRecurringNotifications();
+      await retryFailedSmsNotifications();
+    },
+    { timezone: cronTz }
+  );
 
   setTimeout(() => {
     checkAndSendRecurringNotifications();
+    retryFailedSmsNotifications();
   }, 5000);
 }
 

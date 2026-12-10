@@ -9,6 +9,7 @@
     "seed": "node src/utils/seedData.js",
     "test:audit": "node test_suite.js",
     "test:family": "node tests/family_module.test.js",
+    "test:sms": "node tests/sms_notifications.test.js",
     "migrate:family": "node src/migrations/migrateFamilyMembers.js"
   },
   "keywords": [

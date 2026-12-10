@@ -9,8 +9,8 @@ const {
   getFamilyMemberMaps,
   buildFamilyRecordScopeQuery,
   getDateRangeFromFilter,
-  createFamilyNotification,
 } = require('../utils/familyAuth');
+const { evaluateBudgetSmsAlerts } = require('../services/notificationService');
 const fs = require('fs');
 const path = require('path');
 
@@ -19,47 +19,7 @@ const isDbReady = () => mongoose.connection.readyState === 1;
 const ALLOWED_SORT_FIELDS = ['date', 'amount', 'category', 'type', 'createdAt', 'paymentMethod'];
 
 const checkBudgetExceededNotification = async (userId, familyId, category, txDate) => {
-  try {
-    const d = new Date(txDate || Date.now());
-    const month = d.getMonth() + 1;
-    const year = d.getFullYear();
-
-    const budget = await Budget.findOne({
-      user: userId,
-      category,
-      status: 'active',
-      month,
-      year,
-    });
-    if (!budget) return;
-
-    const startOfMonth = new Date(year, month - 1, 1, 0, 0, 0, 0);
-    const endOfMonth = new Date(year, month, 0, 23, 59, 59, 999);
-    const agg = await Transaction.aggregate([
-      {
-        $match: {
-          user: new mongoose.Types.ObjectId(String(userId)),
-          type: 'debit',
-          category,
-          date: { $gte: startOfMonth, $lte: endOfMonth },
-        },
-      },
-      { $group: { _id: null, total: { $sum: '$amount' } } },
-    ]);
-    const spent = agg[0]?.total || 0;
-    if (spent > budget.amount) {
-      await createFamilyNotification({
-        userId,
-        familyId,
-        title: `Budget Exceeded: ${category}`,
-        message: `Your ${category} spending (₹${spent.toLocaleString('en-IN')}) has exceeded your monthly budget of ₹${budget.amount.toLocaleString('en-IN')}.`,
-        type: 'budget_exceeded',
-        relatedId: budget._id,
-      });
-    }
-  } catch (e) {
-    // non-blocking
-  }
+  await evaluateBudgetSmsAlerts({ userId, familyId, category, txDate });
 };
 
 // CREATE Transaction (Personal / Own record only)
@@ -122,7 +82,7 @@ const createTransaction = async (req, res) => {
       });
 
       if (type === 'debit') {
-        checkBudgetExceededNotification(req.user._id, familyId, resolvedCategory, txDate);
+        await checkBudgetExceededNotification(req.user._id, familyId, resolvedCategory, txDate);
       }
 
       return res.status(201).json({
@@ -409,6 +369,10 @@ const updateTransaction = async (req, res) => {
       });
     }
 
+    const prevType = transaction.type;
+    const prevCategory = transaction.category;
+    const prevDate = transaction.date;
+
     const { type, amount, date, category, reason, title, paymentMethod, referenceNumber, notes } = req.body;
 
     if (type && ['credit', 'debit'].includes(type)) transaction.type = type;
@@ -439,6 +403,23 @@ const updateTransaction = async (req, res) => {
     }
 
     await transaction.save();
+
+    if (transaction.type === 'debit' || prevType === 'debit') {
+      await evaluateBudgetSmsAlerts({
+        userId: req.user._id,
+        familyId: transaction.familyId,
+        category: transaction.category,
+        txDate: transaction.date,
+      });
+      if (prevCategory && prevCategory !== transaction.category) {
+        await evaluateBudgetSmsAlerts({
+          userId: req.user._id,
+          familyId: transaction.familyId,
+          category: prevCategory,
+          txDate: prevDate,
+        });
+      }
+    }
 
     res.status(200).json({
       success: true,
@@ -526,6 +507,18 @@ const importBankStatement = async (req, res) => {
     }));
 
     const inserted = await Transaction.insertMany(docsToInsert);
+
+    // Evaluate budgets for imported debit categories/dates
+    const seenBudgetKeys = new Set();
+    for (const row of docsToInsert) {
+      if (row.type !== 'debit') continue;
+      const d = row.date ? new Date(row.date) : new Date();
+      const key = `${row.category}::${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+      if (!seenBudgetKeys.has(key)) {
+        seenBudgetKeys.add(key);
+        await evaluateBudgetSmsAlerts({ userId: req.user._id, familyId, category: row.category, txDate: d });
+      }
+    }
 
     res.status(201).json({
       success: true,

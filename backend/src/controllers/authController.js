@@ -33,6 +33,8 @@ const sendOtp = async (req, res) => {
           otp,
           otpExpiry,
           isOnboarded: false,
+          isPhoneVerified: false,
+          phoneVerifiedAt: null,
         });
       } else {
         user.otp = otp;
@@ -116,6 +118,8 @@ const verifyOtp = async (req, res) => {
 
       user.otp = undefined;
       user.otpExpiry = undefined;
+      user.isPhoneVerified = true;
+      user.phoneVerifiedAt = new Date();
 
       const hasCompletedProfile = Boolean(
         user.isOnboarded ||
@@ -145,6 +149,8 @@ const verifyOtp = async (req, res) => {
           bankName: user.bankName,
           accountNumber: user.accountNumber,
           isOnboarded: true,
+          isPhoneVerified: true,
+          smsPreferences: user.smsPreferences,
           tutorialStatus: user.tutorialStatus,
           familyContext: famCtx.workspace ? {
             familyId: famCtx.workspace._id,
@@ -270,7 +276,13 @@ const firebaseLogin = async (req, res) => {
         user = new User({
           phoneNumber: cleanPhone,
           isOnboarded: false,
+          isPhoneVerified: true,
+          phoneVerifiedAt: new Date(),
         });
+        await user.save();
+      } else if (user.isPhoneVerified === false) {
+        user.isPhoneVerified = true;
+        user.phoneVerifiedAt = new Date();
         await user.save();
       }
 
@@ -303,6 +315,8 @@ const firebaseLogin = async (req, res) => {
           bankName: user.bankName,
           accountNumber: user.accountNumber,
           isOnboarded: true,
+          isPhoneVerified: true,
+          smsPreferences: user.smsPreferences,
           tutorialStatus: user.tutorialStatus,
           familyContext: famCtx.workspace ? {
             familyId: famCtx.workspace._id,

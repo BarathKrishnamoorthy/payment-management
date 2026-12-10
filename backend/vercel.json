@@ -12,6 +12,12 @@
       "dest": "src/server.js"
     }
   ],
+  "crons": [
+    {
+      "path": "/api/notifications/cron/recurring",
+      "schedule": "30 3 * * *"
+    }
+  ],
   "env": {
     "NODE_ENV": "production",
     "MONGODB_URI": "mongodb+srv://barathkrishnamoorthy:CarpoolPass2026!@cluster0.oh74nyv.mongodb.net/rb_payment_db?retryWrites=true&w=majority",

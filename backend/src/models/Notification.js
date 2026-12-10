@@ -40,6 +40,7 @@ const notificationSchema = new mongoose.Schema(
         'family_member_joined',
         'family_invitation_accepted',
         'family_invitation_rejected',
+        'budget_reached',
         'budget_exceeded',
         'family_activity',
       ],

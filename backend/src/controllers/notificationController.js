@@ -1,8 +1,12 @@
 const mongoose = require('mongoose');
 const Notification = require('../models/Notification');
 const FamilyInvitation = require('../models/FamilyInvitation');
+const SmsNotificationLog = require('../models/SmsNotificationLog');
 const User = require('../models/User');
-const { checkAndSendRecurringNotifications } = require('../services/notificationService');
+const {
+  checkAndSendRecurringNotifications,
+  retryFailedSmsNotifications,
+} = require('../services/notificationService');
 const fallbackStore = require('../utils/fallbackStore');
 const { expireStaleInvitations } = require('./invitationController');
 
@@ -141,10 +145,68 @@ const triggerCheckDuePayments = async (req, res) => {
   }
 };
 
+const getSmsNotificationLogs = async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1 || !mongoose.isValidObjectId(req.user?._id)) {
+      return res.status(200).json({ success: true, logs: [], isDbConnected: false });
+    }
+
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const logs = await SmsNotificationLog.find({ userId: req.user._id })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .select('notificationType occurrenceDate phoneNumber message status provider providerMessageId attempts sentAt failedAt errorMessage createdAt');
+
+    res.status(200).json({
+      success: true,
+      logs,
+      isDbConnected: true,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to load SMS notification history.' });
+  }
+};
+
+/**
+ * Automated Cron endpoint invoked by Vercel Cron (`GET`) or external scheduler (`POST`).
+ * Secured via CRON_SECRET bearer token or Vercel's `x-vercel-cron` header in production.
+ */
+const runAutomatedSmsCron = async (req, res) => {
+  try {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const authHeader = req.headers.authorization || '';
+    const isVercelCronHeader = Boolean(req.headers['x-vercel-cron']);
+
+    if (cronSecret) {
+      if (authHeader !== `Bearer ${cronSecret}` && !isVercelCronHeader) {
+        return res.status(401).json({ success: false, message: 'Unauthorized cron invocation.' });
+      }
+    } else if (process.env.NODE_ENV === 'production' && !isVercelCronHeader && req.headers['x-cron-key'] !== process.env.JWT_SECRET) {
+      // Allow Vercel internal cron invocations (`x-vercel-cron`) cleanly; block arbitrary public hits
+      return res.status(401).json({ success: false, message: 'Unauthorized cron invocation.' });
+    }
+
+    const recurringResult = await checkAndSendRecurringNotifications(null);
+    const retryResult = await retryFailedSmsNotifications();
+
+    res.status(200).json({
+      success: true,
+      recurring: recurringResult,
+      retries: retryResult,
+      executedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error('[Cron] Automated SMS cron error:', err);
+    res.status(500).json({ success: false, message: 'Cron execution failed.' });
+  }
+};
+
 module.exports = {
   getNotifications,
   markAsRead,
   markAllAsRead,
   registerPushToken,
   triggerCheckDuePayments,
+  getSmsNotificationLogs,
+  runAutomatedSmsCron,
 };

@@ -36,8 +36,12 @@ const budgetSchema = new mongoose.Schema(
     },
     period: {
       type: String,
-      enum: ['monthly', 'yearly'],
+      enum: ['daily', 'weekly', 'monthly', 'yearly'],
       default: 'monthly',
+    },
+    dateKey: {
+      type: String, // YYYY-MM-DD for daily/weekly anchor if provided
+      default: '',
     },
     month: {
       type: Number, // 1 - 12

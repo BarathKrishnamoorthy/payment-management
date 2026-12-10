@@ -9,6 +9,10 @@ const {
   getFamilyMemberMaps,
   buildFamilyRecordScopeQuery,
 } = require('../utils/familyAuth');
+const { evaluateBudgetSmsAlerts, getBudgetPeriodWindow } = require('../services/notificationService');
+
+const VALID_BUDGET_PERIODS = ['daily', 'weekly', 'monthly', 'yearly'];
+const isOverallCategory = (cat) => ['overall', 'all', 'all categories'].includes(String(cat || '').trim().toLowerCase());
 
 const isDbReady = () => mongoose.connection.readyState === 1;
 
@@ -72,7 +76,7 @@ const getBudgets = async (req, res) => {
       }
 
       const scopeFilter = buildFamilyRecordScopeQuery(ctx.workspace._id, maps.activeUserIds, targetUserId);
-      const periodFilter = period && ['monthly', 'yearly'].includes(period) ? { period } : {};
+      const periodFilter = period && VALID_BUDGET_PERIODS.includes(period) ? { period } : {};
       budgetQuery = {
         $and: [
           scopeFilter,
@@ -80,6 +84,8 @@ const getBudgets = async (req, res) => {
           periodFilter,
           {
             $or: [
+              { period: 'daily' },
+              { period: 'weekly' },
               { period: 'monthly', month: targetMonth, year: targetYear },
               { period: 'yearly', year: targetYear },
             ],
@@ -87,11 +93,15 @@ const getBudgets = async (req, res) => {
         ],
       };
     } else {
+      const periodFilter = period && VALID_BUDGET_PERIODS.includes(period) ? { period } : {};
       budgetQuery = {
         user: userId,
         workspaceId,
         status: 'active',
+        ...periodFilter,
         $or: [
+          { period: 'daily' },
+          { period: 'weekly' },
           { period: 'monthly', month: targetMonth, year: targetYear },
           { period: 'yearly', year: targetYear },
         ],
@@ -148,14 +158,48 @@ const getBudgets = async (req, res) => {
     ]);
 
     const monthlySpendMap = {};
+    const monthlyUserTotalMap = {};
     monthlyAgg.forEach((item) => {
-      monthlySpendMap[`${String(item._id.user)}::${item._id.category}`] = item.spent;
+      const u = String(item._id.user);
+      monthlySpendMap[`${u}::${item._id.category}`] = item.spent;
+      monthlyUserTotalMap[u] = (monthlyUserTotalMap[u] || 0) + item.spent;
     });
 
     const yearlySpendMap = {};
+    const yearlyUserTotalMap = {};
     yearlyAgg.forEach((item) => {
-      yearlySpendMap[`${String(item._id.user)}::${item._id.category}`] = item.spent;
+      const u = String(item._id.user);
+      yearlySpendMap[`${u}::${item._id.category}`] = item.spent;
+      yearlyUserTotalMap[u] = (yearlyUserTotalMap[u] || 0) + item.spent;
     });
+
+    // Compute exact window spending for daily/weekly budgets
+    const windowSpendByBudgetId = new Map();
+    const shortPeriodBudgets = budgets.filter((b) => b.period === 'daily' || b.period === 'weekly');
+    if (shortPeriodBudgets.length > 0) {
+      await Promise.all(
+        shortPeriodBudgets.map(async (b) => {
+          const win = getBudgetPeriodWindow(b, now);
+          if (!win.matches) {
+            windowSpendByBudgetId.set(String(b._id), 0);
+            return;
+          }
+          const match = {
+            user: new mongoose.Types.ObjectId(String(b.user)),
+            type: 'debit',
+            date: { $gte: win.start, $lte: win.end },
+          };
+          if (!isOverallCategory(b.category)) {
+            match.category = b.category;
+          }
+          const resAgg = await Transaction.aggregate([
+            { $match: match },
+            { $group: { _id: null, total: { $sum: '$amount' } } },
+          ]);
+          windowSpendByBudgetId.set(String(b._id), resAgg[0]?.total || 0);
+        })
+      );
+    }
 
     let totalBudget = 0;
     let totalSpent = 0;
@@ -165,7 +209,14 @@ const getBudgets = async (req, res) => {
     const enrichedBudgets = budgets.map((b) => {
       const uKey = String(b.user);
       const mapKey = `${uKey}::${b.category}`;
-      const spent = (b.period === 'yearly' ? yearlySpendMap[mapKey] : monthlySpendMap[mapKey]) || 0;
+      let spent = 0;
+      if (b.period === 'daily' || b.period === 'weekly') {
+        spent = windowSpendByBudgetId.get(String(b._id)) || 0;
+      } else if (b.period === 'yearly') {
+        spent = isOverallCategory(b.category) ? (yearlyUserTotalMap[uKey] || 0) : (yearlySpendMap[mapKey] || 0);
+      } else {
+        spent = isOverallCategory(b.category) ? (monthlyUserTotalMap[uKey] || 0) : (monthlySpendMap[mapKey] || 0);
+      }
       const remaining = Math.max(0, b.amount - spent);
       const percentage = b.amount > 0 ? Math.min(100, Math.round((spent / b.amount) * 100)) : 0;
       const isNearLimit = percentage >= 80 && spent <= b.amount;
@@ -265,8 +316,9 @@ const createBudget = async (req, res) => {
     const now = new Date();
     const targetMonth = Number(month) || now.getMonth() + 1;
     const targetYear = Number(year) || now.getFullYear();
-    const budgetPeriod = period === 'yearly' ? 'yearly' : 'monthly';
+    const budgetPeriod = VALID_BUDGET_PERIODS.includes(period) ? period : 'monthly';
     const budgetName = (name && name.trim()) ? name.trim() : `${category.trim()} Budget`;
+    const dateKey = req.body.dateKey ? String(req.body.dateKey).trim() : '';
 
     if (!isDbReady()) {
       const budget = fallbackStore.createBudget({
@@ -298,10 +350,18 @@ const createBudget = async (req, res) => {
         name: budgetName,
         amount: budgetAmount,
         period: budgetPeriod,
+        dateKey,
         status: 'active',
       },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
+
+    await evaluateBudgetSmsAlerts({
+      userId,
+      familyId,
+      category: budget.category,
+      txDate: dateKey ? new Date(`${dateKey}T12:00:00Z`) : new Date(targetYear, targetMonth - 1, now.getDate()),
+    });
 
     res.status(201).json({
       success: true,
@@ -344,9 +404,16 @@ const updateBudget = async (req, res) => {
     if (category) budget.category = category.trim();
     if (name !== undefined) budget.name = name.trim();
     if (amount !== undefined && Number(amount) > 0) budget.amount = Number(amount);
-    if (period && ['monthly', 'yearly'].includes(period)) budget.period = period;
+    if (period && VALID_BUDGET_PERIODS.includes(period)) budget.period = period;
 
     await budget.save();
+
+    await evaluateBudgetSmsAlerts({
+      userId,
+      familyId: budget.familyId,
+      category: budget.category,
+      txDate: new Date(),
+    });
 
     res.status(200).json({
       success: true,

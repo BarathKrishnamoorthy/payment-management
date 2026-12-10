@@ -15,6 +15,7 @@ import {
   Platform,
   Image,
   KeyboardAvoidingView,
+  Switch,
 } from 'react-native';
 import { Colors } from './src/theme/colors';
 import { MobileAPI, setAuthToken, setApiUrl, getApiUrl } from './src/services/api';
@@ -103,6 +104,20 @@ export default function App() {
   const [invMessage, setInvMessage] = useState('');
   const [invBusy, setInvBusy] = useState(false);
   const [selectedInvDetail, setSelectedInvDetail] = useState<any>(null);
+
+  // Automated SMS Notification Preferences State
+  const [smsVerified, setSmsVerified] = useState(true);
+  const [smsPrefs, setSmsPrefs] = useState<any>({
+    enabled: true,
+    recurringEnabled: true,
+    recurring3DaysBefore: true,
+    recurringDueToday: true,
+    budgetReached: true,
+    budgetExceeded: true,
+    consentAccepted: true,
+    timezone: 'Asia/Kolkata',
+  });
+  const [savingSms, setSavingSms] = useState(false);
 
   // ----------------------------------------------------
   // AUTHENTICATION FLOW
@@ -249,6 +264,36 @@ export default function App() {
     }
   };
 
+  const loadSmsPreferences = async () => {
+    try {
+      const res = await MobileAPI.getSmsPreferences();
+      if (res?.success) {
+        setSmsVerified(res.isPhoneVerified !== false);
+        if (res.smsPreferences) {
+          setSmsPrefs((prev: any) => ({ ...prev, ...res.smsPreferences }));
+        }
+      }
+    } catch (err) {
+      console.warn('SMS prefs fetch error:', err);
+    }
+  };
+
+  const handleToggleSmsPref = async (patch: Record<string, any>) => {
+    const nextPrefs = { ...smsPrefs, ...patch };
+    setSmsPrefs(nextPrefs);
+    setSavingSms(true);
+    try {
+      const res = await MobileAPI.updateSmsPreferences(nextPrefs);
+      if (res?.success && res.smsPreferences) {
+        setSmsPrefs((prev: any) => ({ ...prev, ...res.smsPreferences }));
+      }
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to update SMS preferences.');
+    } finally {
+      setSavingSms(false);
+    }
+  };
+
   useEffect(() => {
     if (user?.isOnboarded) {
       if (activeTab === 'dashboard') loadDashboardData();
@@ -256,6 +301,7 @@ export default function App() {
       if (activeTab === 'family') loadFamilyData();
       if (activeTab === 'recurring') loadRecurring();
       if (activeTab === 'reports') loadReports();
+      if (activeTab === 'profile') loadSmsPreferences();
     }
   }, [activeTab, txnFilter, user?.isOnboarded]);
 
@@ -1427,6 +1473,64 @@ export default function App() {
               >
                 <Text style={styles.primaryBtnText}>Edit Profile Details</Text>
               </TouchableOpacity>
+            </View>
+
+            {/* Automated SMS Notification Preferences */}
+            <View style={[styles.profileDetailCard, { marginTop: 14 }]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <Text style={styles.cardTitle}>Automated SMS Alerts</Text>
+                <View style={{
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: 12,
+                  backgroundColor: smsVerified ? '#DCFCE7' : '#FEF3C7',
+                }}>
+                  <Text style={{ fontSize: 10, fontWeight: 'bold', color: smsVerified ? '#166534' : '#92400E' }}>
+                    {smsVerified ? '✓ Verified' : 'Unverified'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={{ fontSize: 11, color: Colors.textSecondary, marginBottom: 10 }}>
+                Mobile: +91 {user.phoneNumber} ({smsPrefs.timezone || 'Asia/Kolkata'})
+              </Text>
+              {!smsVerified && (
+                <Text style={{ fontSize: 11, color: '#B45309', marginBottom: 10 }}>
+                  Verify your mobile number via OTP to enable SMS alerts.
+                </Text>
+              )}
+
+              {[
+                { key: 'enabled', label: 'Enable All Automated SMS Alerts' },
+                { key: 'recurringEnabled', label: 'Recurring Payment SMS Reminders', disabled: !smsPrefs.enabled },
+                { key: 'recurring3DaysBefore', label: '3 Days Before Due Reminder', disabled: !smsPrefs.enabled || !smsPrefs.recurringEnabled },
+                { key: 'recurringDueToday', label: 'Payment Due Today Reminder', disabled: !smsPrefs.enabled || !smsPrefs.recurringEnabled },
+                { key: 'budgetReached', label: 'Budget Reached (100%) Alert', disabled: !smsPrefs.enabled },
+                { key: 'budgetExceeded', label: 'Budget Exceeded (>100%) Alert', disabled: !smsPrefs.enabled },
+                { key: 'consentAccepted', label: 'Transactional SMS & DND Consent' },
+              ].map((item) => (
+                <View
+                  key={item.key}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    paddingVertical: 8,
+                    borderTopWidth: 1,
+                    borderTopColor: '#F3E8FF',
+                    opacity: item.disabled ? 0.45 : 1,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: Colors.textPrimary, flex: 1, paddingRight: 8 }}>
+                    {item.label}
+                  </Text>
+                  <Switch
+                    value={Boolean(smsPrefs[item.key])}
+                    disabled={Boolean(item.disabled) || savingSms}
+                    trackColor={{ false: '#CBD5E1', true: Colors.primary }}
+                    onValueChange={(val) => handleToggleSmsPref({ [item.key]: val })}
+                  />
+                </View>
+              ))}
             </View>
 
             {/* Reset Walkthroughs Button */}

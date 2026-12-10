@@ -648,5 +648,32 @@ export const api = {
     });
     return handleResponse(res);
   },
+
+  // SMS Notification Preferences & Logs
+  getSmsPreferences: async () => {
+    const res = await fetch(`${BASE_URL}/profile/sms-preferences`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  updateSmsPreferences: async (data) => {
+    const res = await fetch(`${BASE_URL}/profile/sms-preferences`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(data),
+    });
+    return handleResponse(res);
+  },
+
+  getSmsNotificationLogs: async (limit = 15) => {
+    const res = await fetch(`${BASE_URL}/notifications/sms-logs?limit=${limit}`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
 };
 

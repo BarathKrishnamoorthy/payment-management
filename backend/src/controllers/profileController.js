@@ -169,9 +169,116 @@ const resetTutorialStatus = async (req, res) => {
   }
 };
 
+const DEFAULT_SMS_PREFERENCES = {
+  enabled: true,
+  recurringEnabled: true,
+  recurring3DaysBefore: true,
+  recurringDueToday: true,
+  budgetReached: true,
+  budgetExceeded: true,
+  consentAccepted: true,
+  dndAcknowledged: false,
+  timezone: 'Asia/Kolkata',
+};
+
+const getSmsPreferences = async (req, res) => {
+  try {
+    const userId = req.user ? req.user._id : 'demo-user-id';
+    const user = await findDbUser(userId, req.user?.phoneNumber, 'phoneNumber isPhoneVerified phoneVerifiedAt smsPreferences');
+    if (user) {
+      return res.status(200).json({
+        success: true,
+        phoneNumber: user.phoneNumber,
+        isPhoneVerified: user.isPhoneVerified !== false,
+        phoneVerifiedAt: user.phoneVerifiedAt || null,
+        smsPreferences: { ...DEFAULT_SMS_PREFERENCES, ...(user.smsPreferences?.toObject ? user.smsPreferences.toObject() : user.smsPreferences || {}) },
+        isDbConnected: true,
+      });
+    }
+
+    const fallbackUser = fallbackStore.getUserById(userId);
+    res.status(200).json({
+      success: true,
+      phoneNumber: fallbackUser?.phoneNumber || '',
+      isPhoneVerified: fallbackUser?.isPhoneVerified !== false,
+      smsPreferences: { ...DEFAULT_SMS_PREFERENCES, ...(fallbackUser?.smsPreferences || {}) },
+      isDbConnected: false,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to retrieve SMS preferences.' });
+  }
+};
+
+const updateSmsPreferences = async (req, res) => {
+  try {
+    const userId = req.user ? req.user._id : 'demo-user-id';
+    const allowedBoolKeys = [
+      'enabled',
+      'recurringEnabled',
+      'recurring3DaysBefore',
+      'recurringDueToday',
+      'budgetReached',
+      'budgetExceeded',
+      'consentAccepted',
+      'dndAcknowledged',
+    ];
+
+    const user = await findDbUser(userId, req.user?.phoneNumber);
+    if (user) {
+      const current = {
+        ...DEFAULT_SMS_PREFERENCES,
+        ...(user.smsPreferences?.toObject ? user.smsPreferences.toObject() : user.smsPreferences || {}),
+      };
+
+      allowedBoolKeys.forEach((k) => {
+        if (req.body[k] !== undefined) {
+          current[k] = Boolean(req.body[k]);
+        }
+      });
+
+      if (typeof req.body.timezone === 'string' && req.body.timezone.trim()) {
+        current.timezone = req.body.timezone.trim();
+      }
+      if (req.body.consentAccepted !== undefined || req.body.enabled !== undefined || req.body.dndAcknowledged !== undefined) {
+        current.consentUpdatedAt = new Date();
+      }
+
+      user.smsPreferences = current;
+      user.markModified('smsPreferences');
+      await user.save();
+      fallbackStore.cacheUser(user);
+
+      return res.status(200).json({
+        success: true,
+        message: 'SMS notification preferences updated successfully.',
+        phoneNumber: user.phoneNumber,
+        isPhoneVerified: user.isPhoneVerified !== false,
+        smsPreferences: user.smsPreferences,
+        isDbConnected: true,
+      });
+    }
+
+    const updated = fallbackStore.updateUser(userId, {
+      smsPreferences: { ...DEFAULT_SMS_PREFERENCES, ...req.body },
+    });
+    res.status(200).json({
+      success: true,
+      message: 'SMS preferences updated (Session Mode).',
+      phoneNumber: updated?.phoneNumber || '',
+      isPhoneVerified: true,
+      smsPreferences: updated?.smsPreferences || DEFAULT_SMS_PREFERENCES,
+      isDbConnected: false,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to update SMS preferences.' });
+  }
+};
+
 module.exports = {
   getProfile,
   updateProfile,
   updateTutorialStatus,
   resetTutorialStatus,
+  getSmsPreferences,
+  updateSmsPreferences,
 };
