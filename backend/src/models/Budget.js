@@ -34,6 +34,10 @@ const budgetSchema = new mongoose.Schema(
       required: true,
       min: 1,
     },
+    amountPaise: {
+      type: Number,
+      default: 0,
+    },
     period: {
       type: String,
       enum: ['daily', 'weekly', 'monthly', 'yearly'],
@@ -53,7 +57,7 @@ const budgetSchema = new mongoose.Schema(
     },
     alertThresholds: {
       type: [Number],
-      default: [80, 100],
+      default: [50, 80, 100],
     },
     status: {
       type: String,
@@ -67,7 +71,17 @@ const budgetSchema = new mongoose.Schema(
 );
 
 budgetSchema.index({ user: 1, workspaceId: 1, month: 1, year: 1 });
+budgetSchema.index({ user: 1, workspaceId: 1, period: 1, dateKey: 1 });
 budgetSchema.index({ familyId: 1, status: 1, month: 1, year: 1 });
+
+budgetSchema.pre('validate', function (next) {
+  if (this.amount !== undefined && !Number.isNaN(Number(this.amount))) {
+    const p = Math.round(Number(this.amount) * 100);
+    this.amountPaise = p;
+    this.amount = Number((p / 100).toFixed(2));
+  }
+  next();
+});
 
 module.exports = mongoose.model('Budget', budgetSchema);
 

@@ -4,9 +4,49 @@
 
 @layer base {
   body {
-    @apply bg-brand-50 text-slate-800 antialiased selection:bg-brand-500 selection:text-white min-h-screen;
+    @apply bg-[#FAF7FF] text-slate-800 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-brand-500 selection:text-white min-h-screen transition-colors duration-200;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
+}
+
+/* Automatic clean dark-mode overrides for common surface utility classes */
+.dark .bg-white {
+  background-color: #111827 !important;
+  color: #f1f5f9;
+}
+.dark .bg-white\/95,
+.dark .bg-white\/80 {
+  background-color: rgba(17, 24, 39, 0.92) !important;
+}
+.dark .bg-slate-50,
+.dark .bg-\[\#F8FAFC\],
+.dark .bg-\[\#FAF7FF\] {
+  background-color: #0f172a !important;
+}
+.dark .text-slate-900,
+.dark .text-slate-800 {
+  color: #f8fafc !important;
+}
+.dark .text-slate-700,
+.dark .text-slate-600 {
+  color: #cbd5e1 !important;
+}
+.dark .text-slate-500 {
+  color: #94a3b8 !important;
+}
+.dark .border-purple-100,
+.dark .border-purple-100\/70,
+.dark .border-purple-100\/80,
+.dark .border-slate-200,
+.dark .border-slate-100 {
+  border-color: rgba(139, 92, 246, 0.22) !important;
+}
+.dark input,
+.dark select,
+.dark textarea {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
 }
 
 /* Custom modern scrollbar */
@@ -17,9 +57,15 @@
 ::-webkit-scrollbar-track {
   background: #FAF5FF;
 }
+.dark ::-webkit-scrollbar-track {
+  background: #0f172a;
+}
 ::-webkit-scrollbar-thumb {
   background: #D8B4FE;
   border-radius: 9999px;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: #6d28d9;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: #A855F7;
@@ -48,4 +94,14 @@
 
 .pulse-purple-glow {
   animation: pulsePill 2s infinite;
+}
+
+@media print {
+  header, aside, footer, .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
 }

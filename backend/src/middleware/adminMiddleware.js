@@ -23,8 +23,9 @@ const adminProtect = async (req, res, next) => {
       let lastErr = null;
       for (const secret of secrets) {
         try {
-          decoded = jwt.verify(token, secret);
-          if (decoded && decoded.id && (decoded.role === 'admin' || decoded.role === 'superadmin')) {
+          const candidate = jwt.verify(token, secret);
+          if (candidate && candidate.id && (candidate.role === 'admin' || candidate.role === 'superadmin')) {
+            decoded = candidate;
             break;
           }
         } catch (e) {

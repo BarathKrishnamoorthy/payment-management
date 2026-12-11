@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Transaction = require('../models/Transaction');
-const Budget = require('../models/Budget');
+const Account = require('../models/Account');
+const User = require('../models/User');
 const fallbackStore = require('../utils/fallbackStore');
 const { parseStatementFile } = require('../utils/statementParser');
 const {
@@ -11,6 +12,9 @@ const {
   getDateRangeFromFilter,
 } = require('../utils/familyAuth');
 const { evaluateBudgetSmsAlerts } = require('../services/notificationService');
+const { toPaise, fromPaise, subtractAmounts, addAmounts } = require('../utils/money');
+const { escapeRegex } = require('../utils/security');
+const XLSX = require('xlsx');
 const fs = require('fs');
 const path = require('path');
 
@@ -18,14 +22,81 @@ const isDbReady = () => mongoose.connection.readyState === 1;
 
 const ALLOWED_SORT_FIELDS = ['date', 'amount', 'category', 'type', 'createdAt', 'paymentMethod'];
 
+const DEFAULT_EXPENSE_CATEGORIES = [
+  'Groceries',
+  'Food & Dining',
+  'Rent',
+  'Electricity',
+  'Internet & Mobile',
+  'Fuel & Transport',
+  'Health & Medical',
+  'Education',
+  'Shopping',
+  'Entertainment & OTT',
+  'EMI',
+  'Insurance',
+  'Travel',
+  'Household',
+  'Other',
+];
+
+const DEFAULT_INCOME_CATEGORIES = [
+  'Salary',
+  'Business',
+  'Freelance',
+  'Rental Income',
+  'Interest & Dividend',
+  'Agriculture',
+  'Gift & Bonus',
+  'Refund',
+  'Other',
+];
+
 const checkBudgetExceededNotification = async (userId, familyId, category, txDate) => {
   await evaluateBudgetSmsAlerts({ userId, familyId, category, txDate });
+};
+
+/**
+ * Adjusts an Account's balance in minor-unit paise safely (`deltaSign = +1` apply, `-1` revert).
+ */
+const adjustAccountBalance = async ({ accountId, userId, type, amount, deltaSign = 1 }) => {
+  if (!accountId || !mongoose.isValidObjectId(accountId)) return null;
+  if (!['credit', 'debit'].includes(type)) return null;
+
+  const account = await Account.findOne({ _id: accountId, user: userId, status: 'active' });
+  if (!account) return null;
+
+  const currentPaise = toPaise(account.currentBalance || 0);
+  const txnPaise = toPaise(amount);
+  const effectSign = type === 'credit' ? 1 : -1;
+  const nextPaise = currentPaise + deltaSign * effectSign * txnPaise;
+
+  account.currentBalance = fromPaise(nextPaise);
+  account.currentBalancePaise = nextPaise;
+  await account.save();
+  return account;
 };
 
 // CREATE Transaction (Personal / Own record only)
 const createTransaction = async (req, res) => {
   try {
-    const { type, amount, date, category, reason, title, paymentMethod, referenceNumber, notes, user: bodyUser, targetUserId, memberId } = req.body;
+    const {
+      type,
+      amount,
+      date,
+      category,
+      reason,
+      title,
+      paymentMethod,
+      referenceNumber,
+      notes,
+      accountId,
+      clientTxnId,
+      allowDuplicate,
+      user: bodyUser,
+      targetUserId,
+      memberId,
+    } = req.body;
 
     // Security: never allow creating a transaction on behalf of another user
     if (
@@ -43,7 +114,8 @@ const createTransaction = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Type must be "credit" or "debit".' });
     }
 
-    if (!amount || isNaN(amount) || Number(amount) <= 0) {
+    const numericAmount = fromPaise(toPaise(amount));
+    if (!numericAmount || Number.isNaN(numericAmount) || numericAmount <= 0) {
       return res.status(400).json({ success: false, message: 'Amount must be a positive number.' });
     }
 
@@ -58,16 +130,70 @@ const createTransaction = async (req, res) => {
     }
 
     if (isDbReady()) {
-      const familyId = await getActiveFamilyIdForUser(req.user);
-      const resolvedCategory = category ? category.trim() : (type === 'credit' ? 'Income' : 'General Expense');
+      const resolvedCategory = category ? category.trim() : type === 'credit' ? 'Income' : 'General Expense';
       const resolvedTitle = (title || reason || resolvedCategory).trim();
       const txDate = date ? new Date(date) : new Date();
+      if (Number.isNaN(txDate.getTime())) {
+        return res.status(400).json({ success: false, message: 'Invalid transaction date.' });
+      }
+
+      // 1. Offline Sync / Idempotency check by clientTxnId
+      if (clientTxnId && typeof clientTxnId === 'string' && clientTxnId.trim()) {
+        const existingByClient = await Transaction.findOne({
+          user: req.user._id,
+          clientTxnId: clientTxnId.trim(),
+        });
+        if (existingByClient) {
+          return res.status(200).json({
+            success: true,
+            duplicate: true,
+            message: 'Transaction already synchronized.',
+            transaction: { ...existingByClient.toObject(), isOwner: true, isReadOnly: false },
+          });
+        }
+      }
+
+      // 2. Accidental double-submit guard (same fingerprint within 10s unless allowDuplicate is true)
+      if (!allowDuplicate && !clientTxnId) {
+        const recentWindow = new Date(Date.now() - 10000);
+        const dup = await Transaction.findOne({
+          user: req.user._id,
+          type,
+          amountPaise: toPaise(numericAmount),
+          category: resolvedCategory,
+          title: resolvedTitle,
+          createdAt: { $gte: recentWindow },
+        });
+        if (dup) {
+          return res.status(409).json({
+            success: false,
+            duplicate: true,
+            message: 'Duplicate transaction detected within 10 seconds. Please wait or verify your ledger.',
+            transaction: { ...dup.toObject(), isOwner: true, isReadOnly: false },
+          });
+        }
+      }
+
+      // Validate accountId ownership if provided
+      let validAccountId = null;
+      if (accountId && mongoose.isValidObjectId(accountId)) {
+        const acc = await Account.findOne({ _id: accountId, user: req.user._id, status: 'active' });
+        if (!acc) {
+          return res.status(404).json({ success: false, message: 'Selected account or wallet not found.' });
+        }
+        validAccountId = acc._id;
+      }
+
+      const familyId = await getActiveFamilyIdForUser(req.user);
 
       const transaction = await Transaction.create({
         user: req.user._id,
         familyId,
         type,
-        amount: Number(amount),
+        amount: numericAmount,
+        amountPaise: toPaise(numericAmount),
+        clientTxnId: clientTxnId && String(clientTxnId).trim() ? String(clientTxnId).trim() : null,
+        accountId: validAccountId,
         date: txDate,
         category: resolvedCategory,
         title: resolvedTitle,
@@ -80,6 +206,16 @@ const createTransaction = async (req, res) => {
         attachmentSize,
         source: 'manual',
       });
+
+      if (validAccountId) {
+        await adjustAccountBalance({
+          accountId: validAccountId,
+          userId: req.user._id,
+          type,
+          amount: numericAmount,
+          deltaSign: 1,
+        });
+      }
 
       if (type === 'debit') {
         await checkBudgetExceededNotification(req.user._id, familyId, resolvedCategory, txDate);
@@ -100,9 +236,9 @@ const createTransaction = async (req, res) => {
     const newTx = fallbackStore.createTransaction({
       user: req.user ? req.user._id : 'demo-user-id',
       type,
-      amount: Number(amount),
+      amount: numericAmount,
       date: date || new Date().toISOString(),
-      category: category ? category.trim() : (type === 'credit' ? 'Income' : 'General Expense'),
+      category: category ? category.trim() : type === 'credit' ? 'Income' : 'General Expense',
       reason: reason ? reason.trim() : '',
       referenceNumber: referenceNumber || `TXN-${Date.now().toString(36).toUpperCase()}`,
       attachmentUrl,
@@ -123,6 +259,174 @@ const createTransaction = async (req, res) => {
   }
 };
 
+// POST /api/transactions/sync — Batch Offline Queue Sync
+const syncOfflineTransactions = async (req, res) => {
+  try {
+    const { transactions } = req.body;
+    if (!Array.isArray(transactions) || transactions.length === 0) {
+      return res.status(400).json({ success: false, message: 'No offline transactions provided for sync.' });
+    }
+    if (!isDbReady()) {
+      return res.status(503).json({ success: false, message: 'Database unavailable for sync.' });
+    }
+
+    const familyId = await getActiveFamilyIdForUser(req.user);
+    const synced = [];
+    const duplicates = [];
+    const failed = [];
+    const budgetChecks = new Set();
+
+    for (const item of transactions.slice(0, 100)) {
+      try {
+        const clientTxnId = item.clientTxnId ? String(item.clientTxnId).trim() : null;
+        if (!clientTxnId) {
+          failed.push({ item, reason: 'Missing clientTxnId for idempotent sync.' });
+          continue;
+        }
+
+        const existing = await Transaction.findOne({ user: req.user._id, clientTxnId });
+        if (existing) {
+          duplicates.push({ clientTxnId, transactionId: existing._id });
+          continue;
+        }
+
+        const numericAmount = fromPaise(toPaise(item.amount));
+        if (!['credit', 'debit'].includes(item.type) || numericAmount <= 0) {
+          failed.push({ clientTxnId, reason: 'Invalid transaction type or amount.' });
+          continue;
+        }
+
+        const txDate = item.date ? new Date(item.date) : new Date();
+        const resolvedCategory = item.category ? String(item.category).trim() : item.type === 'credit' ? 'Income' : 'General Expense';
+        const resolvedTitle = String(item.title || item.reason || resolvedCategory).trim();
+
+        let validAccountId = null;
+        if (item.accountId && mongoose.isValidObjectId(item.accountId)) {
+          const acc = await Account.findOne({ _id: item.accountId, user: req.user._id, status: 'active' });
+          if (acc) validAccountId = acc._id;
+        }
+
+        const created = await Transaction.create({
+          user: req.user._id,
+          familyId,
+          type: item.type,
+          amount: numericAmount,
+          amountPaise: toPaise(numericAmount),
+          clientTxnId,
+          accountId: validAccountId,
+          date: txDate,
+          category: resolvedCategory,
+          title: resolvedTitle,
+          reason: item.reason ? String(item.reason).trim() : resolvedTitle,
+          paymentMethod: item.paymentMethod ? String(item.paymentMethod).trim() : 'UPI',
+          notes: item.notes ? String(item.notes).trim() : '',
+          referenceNumber: item.referenceNumber || `SYNC-${Date.now().toString(36).toUpperCase()}`,
+          source: 'manual',
+        });
+
+        if (validAccountId) {
+          await adjustAccountBalance({
+            accountId: validAccountId,
+            userId: req.user._id,
+            type: item.type,
+            amount: numericAmount,
+            deltaSign: 1,
+          });
+        }
+
+        if (item.type === 'debit') {
+          budgetChecks.add(`${resolvedCategory}::${txDate.toISOString().slice(0, 10)}`);
+        }
+
+        synced.push(created);
+      } catch (itemErr) {
+        failed.push({ clientTxnId: item?.clientTxnId, reason: itemErr.message });
+      }
+    }
+
+    for (const key of budgetChecks) {
+      const [cat, ymd] = key.split('::');
+      await evaluateBudgetSmsAlerts({
+        userId: req.user._id,
+        familyId,
+        category: cat,
+        txDate: new Date(`${ymd}T12:00:00Z`),
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      syncedCount: synced.length,
+      duplicateCount: duplicates.length,
+      failedCount: failed.length,
+      synced,
+      duplicates,
+      failed,
+    });
+  } catch (err) {
+    console.error('[Transactions] Offline sync error:', err);
+    return res.status(500).json({ success: false, message: 'Offline transaction sync failed.' });
+  }
+};
+
+// GET /api/transactions/categories & POST /api/transactions/categories
+const getCategories = async (req, res) => {
+  try {
+    let custom = { income: [], expense: [] };
+    if (isDbReady() && mongoose.isValidObjectId(req.user?._id)) {
+      const u = await User.findById(req.user._id).select('customCategories');
+      if (u?.customCategories) {
+        custom = {
+          income: u.customCategories.income || [],
+          expense: u.customCategories.expense || [],
+        };
+      }
+    }
+    return res.status(200).json({
+      success: true,
+      expense: Array.from(new Set([...DEFAULT_EXPENSE_CATEGORIES, ...custom.expense])),
+      income: Array.from(new Set([...DEFAULT_INCOME_CATEGORIES, ...custom.income])),
+      custom,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to retrieve categories.' });
+  }
+};
+
+const addCustomCategory = async (req, res) => {
+  try {
+    const { type = 'expense', name } = req.body;
+    const cleanName = String(name || '').trim();
+    if (!cleanName || cleanName.length > 40) {
+      return res.status(400).json({ success: false, message: 'Category name is required (max 40 characters).' });
+    }
+    if (!['income', 'expense'].includes(type)) {
+      return res.status(400).json({ success: false, message: 'Category type must be "income" or "expense".' });
+    }
+
+    if (!isDbReady() || !mongoose.isValidObjectId(req.user?._id)) {
+      return res.status(201).json({ success: true, name: cleanName, type });
+    }
+
+    const field = type === 'income' ? 'customCategories.income' : 'customCategories.expense';
+    const updatedUser = await User.findByIdAndUpdate(
+      req.user._id,
+      { $addToSet: { [field]: cleanName } },
+      { new: true }
+    ).select('customCategories');
+
+    return res.status(201).json({
+      success: true,
+      message: `Custom ${type} category "${cleanName}" added.`,
+      custom: updatedUser?.customCategories || { income: [], expense: [] },
+      expense: Array.from(new Set([...DEFAULT_EXPENSE_CATEGORIES, ...(updatedUser?.customCategories?.expense || [])])),
+      income: Array.from(new Set([...DEFAULT_INCOME_CATEGORIES, ...(updatedUser?.customCategories?.income || [])])),
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to add custom category.' });
+  }
+};
+
 // GET All Transactions with search, filter, sort, pagination, and Head of Family scope
 const getTransactions = async (req, res) => {
   try {
@@ -130,13 +434,18 @@ const getTransactions = async (req, res) => {
 
     if (!isDbReady()) {
       const txs = fallbackStore.getTransactions(userId, req.query);
-      const totalCredit = txs.filter((t) => t.type === 'credit').reduce((s, t) => s + t.amount, 0);
-      const totalDebit = txs.filter((t) => t.type === 'debit').reduce((s, t) => s + t.amount, 0);
+      const totalCredit = txs.filter((t) => t.type === 'credit').reduce((s, t) => addAmounts(s, t.amount), 0);
+      const totalDebit = txs.filter((t) => t.type === 'debit').reduce((s, t) => addAmounts(s, t.amount), 0);
       return res.status(200).json({
         success: true,
         transactions: txs,
         pagination: { total: txs.length, page: 1, limit: 20, totalPages: 1 },
-        summary: { totalCredit, totalDebit, net: totalCredit - totalDebit, netBalance: totalCredit - totalDebit },
+        summary: {
+          totalCredit,
+          totalDebit,
+          net: subtractAmounts(totalCredit, totalDebit),
+          netBalance: subtractAmounts(totalCredit, totalDebit),
+        },
         isDbConnected: false,
       });
     }
@@ -144,6 +453,8 @@ const getTransactions = async (req, res) => {
     const {
       type,
       category,
+      paymentMethod,
+      accountId,
       startDate,
       endDate,
       timeframe,
@@ -187,7 +498,6 @@ const getTransactions = async (req, res) => {
           return res.status(404).json({ success: false, message: 'Family member not found in your family.' });
         }
         if (!targetMem.userId) {
-          // Member has no linked user account yet -> match only legacy familyMemberId
           query = { workspaceId: String(ctx.workspace._id), familyMemberId: String(targetMem._id) };
         } else {
           targetMemberUserId = targetMem.userId;
@@ -197,9 +507,7 @@ const getTransactions = async (req, res) => {
         query = buildFamilyRecordScopeQuery(ctx.workspace._id, maps.activeUserIds, null);
       }
     } else {
-      // Personal scope
       if (memberId && memberId !== 'all' && String(memberId) !== String(req.user._id)) {
-        // Check if user tried passing someone else's memberId in personal scope
         const ctx = await resolveFamilyContext(req.user, null);
         if (!ctx.member || String(ctx.member._id) !== String(memberId)) {
           return res.status(403).json({
@@ -223,7 +531,19 @@ const getTransactions = async (req, res) => {
       filterConditions.push({ category });
     }
 
-    const { start, end } = getDateRangeFromFilter(timeframe || (startDate || endDate ? 'custom' : 'all'), startDate, endDate);
+    if (paymentMethod && paymentMethod !== 'All') {
+      filterConditions.push({ paymentMethod });
+    }
+
+    if (accountId && accountId !== 'All' && mongoose.isValidObjectId(accountId)) {
+      filterConditions.push({ accountId: new mongoose.Types.ObjectId(accountId) });
+    }
+
+    const { start, end } = getDateRangeFromFilter(
+      timeframe || (startDate || endDate ? 'custom' : 'all'),
+      startDate,
+      endDate
+    );
     if (start || end) {
       const dateCond = {};
       if (start) dateCond.$gte = start;
@@ -232,7 +552,7 @@ const getTransactions = async (req, res) => {
     }
 
     if (search && search.trim()) {
-      const regex = new RegExp(search.trim(), 'i');
+      const regex = new RegExp(escapeRegex(search.trim()), 'i');
       filterConditions.push({
         $or: [{ title: regex }, { reason: regex }, { referenceNumber: regex }, { category: regex }, { paymentMethod: regex }],
       });
@@ -255,6 +575,7 @@ const getTransactions = async (req, res) => {
           $group: {
             _id: '$type',
             totalAmount: { $sum: '$amount' },
+            totalPaise: { $sum: '$amountPaise' },
             count: { $sum: 1 },
           },
         },
@@ -264,8 +585,9 @@ const getTransactions = async (req, res) => {
     let totalCredit = 0;
     let totalDebit = 0;
     summaryAggregation.forEach((item) => {
-      if (item._id === 'credit') totalCredit = item.totalAmount;
-      if (item._id === 'debit') totalDebit = item.totalAmount;
+      const resolved = item.totalPaise > 0 ? fromPaise(item.totalPaise) : fromPaise(toPaise(item.totalAmount));
+      if (item._id === 'credit') totalCredit = resolved;
+      if (item._id === 'debit') totalDebit = resolved;
     });
 
     const transactions = rawTransactions.map((tx) => {
@@ -276,7 +598,7 @@ const getTransactions = async (req, res) => {
         ...obj,
         title: obj.title || obj.reason || obj.category,
         paymentMethod: obj.paymentMethod || 'UPI',
-        memberName: mem ? mem.fullName : (isOwner ? (req.user.name || 'You') : 'Family Member'),
+        memberName: mem ? mem.fullName : isOwner ? req.user.name || 'You' : 'Family Member',
         memberRole: mem ? mem.role : undefined,
         memberStatus: mem ? mem.status : undefined,
         isOwner,
@@ -297,7 +619,7 @@ const getTransactions = async (req, res) => {
       summary: {
         totalCredit,
         totalDebit,
-        netBalance: totalCredit - totalDebit,
+        netBalance: subtractAmounts(totalCredit, totalDebit),
       },
     });
   } catch (err) {
@@ -326,7 +648,6 @@ const getTransactionById = async (req, res) => {
       });
     }
 
-    // Allow read-only view ONLY if requester is active Head of Family of the record's family
     const ctx = await resolveFamilyContext(req.user, transaction.familyId || null);
     if (ctx.authorized && ctx.workspace && ctx.isHead) {
       const maps = getFamilyMemberMaps(ctx.members);
@@ -350,7 +671,7 @@ const getTransactionById = async (req, res) => {
   }
 };
 
-// UPDATE Transaction (OWNER ONLY - Head of Family CANNOT edit another member's records)
+// UPDATE Transaction (OWNER ONLY)
 const updateTransaction = async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -370,17 +691,21 @@ const updateTransaction = async (req, res) => {
     }
 
     const prevType = transaction.type;
+    const prevAmount = transaction.amount;
+    const prevAccountId = transaction.accountId;
     const prevCategory = transaction.category;
     const prevDate = transaction.date;
 
-    const { type, amount, date, category, reason, title, paymentMethod, referenceNumber, notes } = req.body;
+    const { type, amount, date, category, reason, title, paymentMethod, referenceNumber, notes, accountId } = req.body;
 
     if (type && ['credit', 'debit'].includes(type)) transaction.type = type;
-    if (amount !== undefined && !isNaN(amount)) {
-      if (Number(amount) <= 0) {
+    if (amount !== undefined && !Number.isNaN(Number(amount))) {
+      const parsedAmount = fromPaise(toPaise(amount));
+      if (parsedAmount <= 0) {
         return res.status(400).json({ success: false, message: 'Amount must be positive.' });
       }
-      transaction.amount = Number(amount);
+      transaction.amount = parsedAmount;
+      transaction.amountPaise = toPaise(parsedAmount);
     }
     if (date) transaction.date = new Date(date);
     if (category) transaction.category = category.trim();
@@ -389,12 +714,21 @@ const updateTransaction = async (req, res) => {
     if (paymentMethod !== undefined) transaction.paymentMethod = paymentMethod.trim();
     if (notes !== undefined) transaction.notes = notes.trim();
     if (referenceNumber !== undefined) transaction.referenceNumber = referenceNumber.trim();
+    if (accountId !== undefined) {
+      if (accountId && mongoose.isValidObjectId(accountId)) {
+        const acc = await Account.findOne({ _id: accountId, user: req.user._id, status: 'active' });
+        if (!acc) return res.status(404).json({ success: false, message: 'Selected account not found.' });
+        transaction.accountId = acc._id;
+      } else if (!accountId) {
+        transaction.accountId = null;
+      }
+    }
 
     if (req.file) {
       if (transaction.attachmentUrl) {
         const oldPath = path.join(__dirname, '../../uploads', path.basename(transaction.attachmentUrl));
         if (fs.existsSync(oldPath)) {
-          try { fs.unlinkSync(oldPath); } catch (e) { /* ignore */ }
+          try { fs.unlinkSync(oldPath); } catch (e) {}
         }
       }
       transaction.attachmentUrl = `/uploads/${req.file.filename}`;
@@ -403,6 +737,26 @@ const updateTransaction = async (req, res) => {
     }
 
     await transaction.save();
+
+    // Revert previous account balance effect & apply new account balance effect
+    if (prevAccountId) {
+      await adjustAccountBalance({
+        accountId: prevAccountId,
+        userId: req.user._id,
+        type: prevType,
+        amount: prevAmount,
+        deltaSign: -1,
+      });
+    }
+    if (transaction.accountId) {
+      await adjustAccountBalance({
+        accountId: transaction.accountId,
+        userId: req.user._id,
+        type: transaction.type,
+        amount: transaction.amount,
+        deltaSign: 1,
+      });
+    }
 
     if (transaction.type === 'debit' || prevType === 'debit') {
       await evaluateBudgetSmsAlerts({
@@ -432,7 +786,7 @@ const updateTransaction = async (req, res) => {
   }
 };
 
-// DELETE Transaction (OWNER ONLY - Head of Family CANNOT delete another member's records)
+// DELETE Transaction (OWNER ONLY)
 const deleteTransaction = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
@@ -464,11 +818,35 @@ const deleteTransaction = async (req, res) => {
     if (transaction.attachmentUrl) {
       const filePath = path.join(__dirname, '../../uploads', path.basename(transaction.attachmentUrl));
       if (fs.existsSync(filePath)) {
-        try { fs.unlinkSync(filePath); } catch (e) { /* ignore */ }
+        try { fs.unlinkSync(filePath); } catch (e) {}
       }
     }
 
+    if (transaction.accountId) {
+      await adjustAccountBalance({
+        accountId: transaction.accountId,
+        userId: req.user._id,
+        type: transaction.type,
+        amount: transaction.amount,
+        deltaSign: -1,
+      });
+    }
+
+    const deletedType = transaction.type;
+    const deletedCategory = transaction.category;
+    const deletedFamilyId = transaction.familyId;
+    const deletedDate = transaction.date;
+
     await Transaction.deleteOne({ _id: transaction._id });
+
+    if (deletedType === 'debit') {
+      await evaluateBudgetSmsAlerts({
+        userId: req.user._id,
+        familyId: deletedFamilyId,
+        category: deletedCategory,
+        txDate: deletedDate,
+      });
+    }
 
     res.status(200).json({
       success: true,
@@ -480,7 +858,7 @@ const deleteTransaction = async (req, res) => {
   }
 };
 
-// IMPORT Bank Statement (CSV or Excel)
+// IMPORT Bank Statement (CSV or Excel) with Duplicate Row Prevention
 const importBankStatement = async (req, res) => {
   try {
     if (!req.file) {
@@ -496,17 +874,47 @@ const importBankStatement = async (req, res) => {
 
     const familyId = isDbReady() ? await getActiveFamilyIdForUser(req.user) : null;
 
-    const docsToInsert = parsedRows.map((row) => ({
-      ...row,
-      user: req.user._id,
-      familyId,
-      paymentMethod: 'Bank Transfer',
-      attachmentUrl: `/uploads/${req.file.filename}`,
-      attachmentName: req.file.originalname,
-      attachmentSize: req.file.size,
-    }));
+    // Fetch existing user transactions to avoid duplicate statement imports
+    const existingRows = await Transaction.find({ user: req.user._id }).select('date type amountPaise reason referenceNumber');
+    const existingSignatures = new Set(
+      existingRows.map((t) => {
+        const ymd = t.date ? new Date(t.date).toISOString().slice(0, 10) : '';
+        return `${ymd}|${t.type}|${t.amountPaise || toPaise(t.amount)}|${(t.reason || '').toLowerCase()}`;
+      })
+    );
 
-    const inserted = await Transaction.insertMany(docsToInsert);
+    const docsToInsert = [];
+    let skippedDuplicates = 0;
+
+    for (const row of parsedRows) {
+      const ymd = row.date ? new Date(row.date).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
+      const amtPaise = toPaise(row.amount);
+      const sig = `${ymd}|${row.type}|${amtPaise}|${String(row.reason || '').toLowerCase()}`;
+      if (existingSignatures.has(sig)) {
+        skippedDuplicates++;
+        continue;
+      }
+      existingSignatures.add(sig);
+      docsToInsert.push({
+        type: row.type,
+        amount: fromPaise(amtPaise),
+        amountPaise: amtPaise,
+        date: row.date || new Date(),
+        category: row.category || (row.type === 'credit' ? 'Income' : 'General Expense'),
+        title: row.title || row.reason || row.category || 'Bank Import',
+        reason: row.reason || row.title || 'Bank Statement Entry',
+        referenceNumber: row.referenceNumber || `IMP-${Date.now().toString(36).toUpperCase()}`,
+        source: 'bank_import',
+        user: req.user._id,
+        familyId,
+        paymentMethod: 'Bank Transfer',
+        attachmentUrl: `/uploads/${req.file.filename}`,
+        attachmentName: req.file.originalname,
+        attachmentSize: req.file.size,
+      });
+    }
+
+    const inserted = docsToInsert.length > 0 ? await Transaction.insertMany(docsToInsert) : [];
 
     // Evaluate budgets for imported debit categories/dates
     const seenBudgetKeys = new Set();
@@ -522,8 +930,9 @@ const importBankStatement = async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: `Successfully imported ${inserted.length} transactions from statement!`,
+      message: `Imported ${inserted.length} transactions (${skippedDuplicates} duplicate rows skipped).`,
       count: inserted.length,
+      skippedDuplicates,
       sample: inserted.slice(0, 5),
     });
   } catch (err) {
@@ -535,10 +944,10 @@ const importBankStatement = async (req, res) => {
   }
 };
 
-// EXPORT Transactions
+// EXPORT Transactions (JSON, CSV, or XLSX)
 const exportTransactions = async (req, res) => {
   try {
-    const { startDate, endDate, type, scope = 'personal', familyId, memberId } = req.query;
+    const { startDate, endDate, type, category, paymentMethod, scope = 'personal', familyId, memberId, format = 'json' } = req.query;
     let query = { user: req.user._id };
     let memberByUserId = new Map();
 
@@ -563,6 +972,8 @@ const exportTransactions = async (req, res) => {
 
     const clauses = [query];
     if (type && ['credit', 'debit'].includes(type)) clauses.push({ type });
+    if (category && category !== 'All') clauses.push({ category });
+    if (paymentMethod && paymentMethod !== 'All') clauses.push({ paymentMethod });
     if (startDate || endDate) {
       const dCond = {};
       if (startDate) dCond.$gte = new Date(startDate);
@@ -579,9 +990,55 @@ const exportTransactions = async (req, res) => {
       const mem = memberByUserId.get(String(tx.user));
       return {
         ...tx.toObject(),
-        memberName: mem ? mem.fullName : (String(tx.user) === String(req.user._id) ? req.user.name : 'Member'),
+        memberName: mem ? mem.fullName : String(tx.user) === String(req.user._id) ? req.user.name : 'Member',
       };
     });
+
+    if (format === 'xlsx') {
+      const rows = enriched.map((t) => ({
+        Date: t.date ? new Date(t.date).toISOString().slice(0, 10) : '',
+        Type: t.type === 'credit' ? 'Income' : 'Expense',
+        Category: t.category || '',
+        Title: t.title || t.reason || '',
+        Amount: Number(t.amount || 0),
+        PaymentMethod: t.paymentMethod || 'UPI',
+        Reference: t.referenceNumber || '',
+        Notes: t.notes || '',
+        Member: t.memberName || '',
+      }));
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(rows);
+      XLSX.utils.book_append_sheet(wb, ws, 'Transactions');
+      const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', 'attachment; filename="erm-transactions.xlsx"');
+      return res.status(200).send(buf);
+    }
+
+    if (format === 'csv') {
+      const header = ['Date', 'Type', 'Category', 'Title', 'Amount', 'PaymentMethod', 'Reference', 'Member'];
+      const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const lines = [
+        header.join(','),
+        ...enriched.map((t) =>
+          [
+            t.date ? new Date(t.date).toISOString().slice(0, 10) : '',
+            t.type === 'credit' ? 'Income' : 'Expense',
+            t.category || '',
+            t.title || t.reason || '',
+            Number(t.amount || 0).toFixed(2),
+            t.paymentMethod || 'UPI',
+            t.referenceNumber || '',
+            t.memberName || '',
+          ]
+            .map(esc)
+            .join(',')
+        ),
+      ];
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="erm-transactions.csv"');
+      return res.status(200).send(lines.join('\n'));
+    }
 
     res.status(200).json({ success: true, count: enriched.length, transactions: enriched });
   } catch (err) {
@@ -591,6 +1048,9 @@ const exportTransactions = async (req, res) => {
 
 module.exports = {
   createTransaction,
+  syncOfflineTransactions,
+  getCategories,
+  addCustomCategory,
   getTransactions,
   getTransactionById,
   updateTransaction,

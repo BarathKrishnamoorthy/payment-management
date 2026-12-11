@@ -6,6 +6,8 @@ const Transaction = require('../models/Transaction');
 const User = require('../models/User');
 const SmsNotificationLog = require('../models/SmsNotificationLog');
 const { sendTransactionalSms, normalizePhoneForSms } = require('./smsService');
+const { sendPushNotification } = require('./pushService');
+const { toPaise, fromPaise } = require('../utils/money');
 
 const DEFAULT_TIMEZONE = process.env.APP_TIMEZONE || 'Asia/Kolkata';
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -65,7 +67,7 @@ const getDaysInMonth = (year, monthOneBased) => {
  * Leap-year and month-end-safe next due date calculator.
  * Preserves day-of-month where possible or clamps to end of target month (e.g. Jan 31 -> Feb 28/29).
  */
-const computeNextDueDate = (fromDate, recurrenceType) => {
+const computeNextDueDate = (fromDate, recurrenceType, customIntervalDays = 30) => {
   const src = new Date(fromDate);
   const year = src.getFullYear();
   const month = src.getMonth(); // 0-11
@@ -81,9 +83,14 @@ const computeNextDueDate = (fromDate, recurrenceType) => {
   if (recurrenceType === 'Weekly') {
     return new Date(year, month, day + 7, hours, mins, secs, ms);
   }
+  if (recurrenceType === 'Custom') {
+    const interval = Math.max(1, Number(customIntervalDays) || 30);
+    return new Date(year, month, day + interval, hours, mins, secs, ms);
+  }
 
   let monthDelta = 1;
   if (recurrenceType === 'Quarterly') monthDelta = 3;
+  else if (recurrenceType === 'Half-Yearly') monthDelta = 6;
   else if (recurrenceType === 'Yearly') monthDelta = 12;
 
   const totalMonths = year * 12 + month + monthDelta;
@@ -93,6 +100,37 @@ const computeNextDueDate = (fromDate, recurrenceType) => {
   const clampedDay = Math.min(day, maxDay);
 
   return new Date(targetYear, targetMonth, clampedDay, hours, mins, secs, ms);
+};
+
+/**
+ * Atomic idempotent in-app notification + optional push helper.
+ * Prevents duplicates under concurrent writes via `dedupeKey`.
+ */
+const createInAppNotificationSafe = async ({ userObj, payload }) => {
+  if (userObj?.notificationPreferences?.inAppEnabled === false) {
+    return null;
+  }
+  try {
+    const doc = await Notification.create(payload);
+    if (userObj && userObj.pushToken) {
+      sendPushNotification({
+        user: userObj,
+        title: payload.title,
+        body: payload.message,
+        data: {
+          type: payload.type,
+          deepLink: payload.deepLink || '',
+          relatedId: payload.relatedId ? String(payload.relatedId) : '',
+        },
+      }).catch(() => {});
+    }
+    return doc;
+  } catch (err) {
+    if (err && err.code === 11000) {
+      return null; // Already created concurrently
+    }
+    throw err;
+  }
 };
 
 const formatDisplayDate = (dateInput, timeZone = DEFAULT_TIMEZONE) => {
@@ -327,7 +365,7 @@ const checkAndSendRecurringNotifications = async (userId = null, options = {}) =
 
     const recurringPayments = await RecurringPayment.find(query).populate(
       'user',
-      'name phoneNumber isPhoneVerified smsPreferences pushToken status isBlocked'
+      'name phoneNumber isPhoneVerified smsPreferences notificationPreferences pushToken status isBlocked'
     );
 
     let createdCount = 0;
@@ -356,21 +394,12 @@ const checkAndSendRecurringNotifications = async (userId = null, options = {}) =
       const diffDays = Math.round((dueParts.utcMidnightMs - todayParts.utcMidnightMs) / 86400000);
       const formattedAmt = formatRs(payment.amount);
       const formattedDue = formatDisplayDate(payment.nextDueDate, tz);
-      const startOfToday = new Date(now);
-      startOfToday.setHours(0, 0, 0, 0);
-      const endOfToday = new Date(now);
-      endOfToday.setHours(23, 59, 59, 999);
+      const deepLink = `/recurring?highlight=${payment._id}`;
 
       if (diffDays === 0) {
-        const existingInApp = await Notification.findOne({
-          user: paymentUserId,
-          relatedId: payment._id,
-          type: 'due_today',
-          createdAt: { $gte: startOfToday, $lte: endOfToday },
-        });
-
-        if (!existingInApp) {
-          await Notification.create({
+        const created = await createInAppNotificationSafe({
+          userObj: paymentUser,
+          payload: {
             user: paymentUserId,
             familyId: payment.familyId || null,
             title: `Payment Due Today: ${payment.title}`,
@@ -379,9 +408,11 @@ const checkAndSendRecurringNotifications = async (userId = null, options = {}) =
             relatedId: payment._id,
             amount: payment.amount,
             dueDate: payment.nextDueDate,
-          });
-          createdCount++;
-        }
+            deepLink,
+            dedupeKey: `due_today:${payment._id}:${dueParts.ymd}`,
+          },
+        });
+        if (created) createdCount++;
 
         const smsMsg = `Payment Reminder: Your ${payment.title} payment of Rs. ${formattedAmt} is due today. Please complete your payment on time. - ERM`;
         const smsRes = await dispatchIdempotentSms({
@@ -396,51 +427,43 @@ const checkAndSendRecurringNotifications = async (userId = null, options = {}) =
         if (smsRes.sent) smsSentCount++;
         else if (smsRes.failed) smsFailedCount++;
         else if (smsRes.skipped) smsSkippedCount++;
-      } else if (diffDays === 3) {
-        const existingInApp = await Notification.findOne({
-          user: paymentUserId,
-          relatedId: payment._id,
-          type: 'upcoming_due',
-          createdAt: { $gte: startOfToday, $lte: endOfToday },
-        });
-
-        if (!existingInApp) {
-          await Notification.create({
+      } else if (diffDays === 3 || (payment.reminderDaysBefore > 0 && diffDays === payment.reminderDaysBefore)) {
+        const created = await createInAppNotificationSafe({
+          userObj: paymentUser,
+          payload: {
             user: paymentUserId,
             familyId: payment.familyId || null,
             title: `Upcoming Payment: ${payment.title}`,
-            message: `Reminder: Your ${payment.paymentType} payment of ₹${formattedAmt} is due in 3 days on ${formattedDue}.`,
+            message: `Reminder: Your ${payment.paymentType} payment of ₹${formattedAmt} is due in ${diffDays} days on ${formattedDue}.`,
             type: 'upcoming_due',
             relatedId: payment._id,
             amount: payment.amount,
             dueDate: payment.nextDueDate,
-          });
-          createdCount++;
-        }
+            deepLink,
+            dedupeKey: `upcoming:${payment._id}:${dueParts.ymd}:d${diffDays}`,
+          },
+        });
+        if (created) createdCount++;
 
-        const smsMsg = `Reminder: Your ${payment.title} payment of Rs. ${formattedAmt} is due on ${formattedDue}. Please ensure sufficient balance to make the payment. - ERM`;
-        const smsRes = await dispatchIdempotentSms({
-          user: paymentUser,
-          familyId: payment.familyId || null,
-          notificationType: 'recurring_payment_3_days_before',
-          referenceId: payment._id,
-          occurrenceDate: dueParts.ymd,
-          message: smsMsg,
-          retryDelayMs,
-        });
-        if (smsRes.sent) smsSentCount++;
-        else if (smsRes.failed) smsFailedCount++;
-        else if (smsRes.skipped) smsSkippedCount++;
+        if (diffDays === 3) {
+          const smsMsg = `Reminder: Your ${payment.title} payment of Rs. ${formattedAmt} is due on ${formattedDue}. Please ensure sufficient balance to make the payment. - ERM`;
+          const smsRes = await dispatchIdempotentSms({
+            user: paymentUser,
+            familyId: payment.familyId || null,
+            notificationType: 'recurring_payment_3_days_before',
+            referenceId: payment._id,
+            occurrenceDate: dueParts.ymd,
+            message: smsMsg,
+            retryDelayMs,
+          });
+          if (smsRes.sent) smsSentCount++;
+          else if (smsRes.failed) smsFailedCount++;
+          else if (smsRes.skipped) smsSkippedCount++;
+        }
       } else if (diffDays > 0 && diffDays < 3) {
-        // Maintain existing in-app upcoming notification for 1-2 days out without sending extra SMS
-        const existingInApp = await Notification.findOne({
-          user: paymentUserId,
-          relatedId: payment._id,
-          type: 'upcoming_due',
-          createdAt: { $gte: startOfToday, $lte: endOfToday },
-        });
-        if (!existingInApp) {
-          await Notification.create({
+        const created = await createInAppNotificationSafe({
+          userObj: paymentUser,
+          payload: {
             user: paymentUserId,
             familyId: payment.familyId || null,
             title: `Upcoming Payment: ${payment.title}`,
@@ -449,9 +472,33 @@ const checkAndSendRecurringNotifications = async (userId = null, options = {}) =
             relatedId: payment._id,
             amount: payment.amount,
             dueDate: payment.nextDueDate,
-          });
-          createdCount++;
-        }
+            deepLink,
+            dedupeKey: `upcoming:${payment._id}:${todayParts.ymd}`,
+          },
+        });
+        if (created) createdCount++;
+      } else if (
+        diffDays < 0 &&
+        payment.overdueReminderEnabled !== false &&
+        paymentUser.notificationPreferences?.overdueReminders !== false
+      ) {
+        const overdueDays = Math.abs(diffDays);
+        const created = await createInAppNotificationSafe({
+          userObj: paymentUser,
+          payload: {
+            user: paymentUserId,
+            familyId: payment.familyId || null,
+            title: `Overdue Payment (${overdueDays}d): ${payment.title}`,
+            message: `Your ${payment.paymentType} payment of ₹${formattedAmt} was due on ${formattedDue} (${overdueDays} day${overdueDays > 1 ? 's' : ''} overdue).`,
+            type: 'overdue_payment',
+            relatedId: payment._id,
+            amount: payment.amount,
+            dueDate: payment.nextDueDate,
+            deepLink,
+            dedupeKey: `overdue:${payment._id}:${todayParts.ymd}`,
+          },
+        });
+        if (created) createdCount++;
       }
     }
 
@@ -495,7 +542,7 @@ const evaluateBudgetSmsAlerts = async ({
     }
 
     const ownerUser = await User.findById(userId).select(
-      'name phoneNumber isPhoneVerified smsPreferences status isBlocked'
+      'name phoneNumber isPhoneVerified smsPreferences notificationPreferences pushToken status isBlocked'
     );
     if (!ownerUser) {
       return { success: false, evaluated: 0, smsSent: 0 };
@@ -538,34 +585,76 @@ const evaluateBudgetSmsAlerts = async ({
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]);
 
-      const spent = Number(agg[0]?.total || 0);
-      const limit = Number(budget.amount || 0);
-      if (limit <= 0 || spent < limit) {
+      const spent = fromPaise(toPaise(agg[0]?.total || 0));
+      const limit = fromPaise(toPaise(budget.amount || 0));
+      const spentPaise = toPaise(spent);
+      const limitPaise = toPaise(limit);
+      if (limitPaise <= 0) {
         continue;
       }
 
+      const pct = Math.round((spentPaise * 100) / limitPaise);
       const label = budgetIsOverall ? 'Overall' : budget.category;
       const limitStr = formatRs(limit);
       const spentStr = formatRs(spent);
-      const isExactly100 = Math.abs(spent - limit) < 0.005;
+      const deepLink = '/planning';
+      const notifPrefs = ownerUser.notificationPreferences || {};
 
-      if (isExactly100) {
-        const existingInApp = await Notification.findOne({
-          user: ownerUser._id,
-          relatedId: budget._id,
-          type: 'budget_reached',
-          'metadata.periodKey': win.periodKey,
-        });
-        if (!existingInApp) {
-          await Notification.create({
+      // 1. Optional 50% Informational Alert (in-app)
+      if (pct >= 50 && pct < 80 && notifPrefs.budget50Alert !== false) {
+        await createInAppNotificationSafe({
+          userObj: ownerUser,
+          payload: {
             user: ownerUser._id,
             familyId: familyId || budget.familyId || null,
-            title: `Budget Limit Reached: ${label}`,
-            message: `You have reached 100% of your ${label} budget of ₹${limitStr}.`,
-            type: 'budget_reached',
+            title: `Budget Halfway (50%+): ${label}`,
+            message: `You have used ${pct}% (₹${spentStr} of ₹${limitStr}) of your ${label} budget.`,
+            type: 'budget_50_alert',
             relatedId: budget._id,
-            amount: limit,
-            metadata: { periodKey: win.periodKey, spent, limit },
+            amount: spent,
+            deepLink,
+            dedupeKey: `budget50:${budget._id}:${win.periodKey}`,
+            metadata: { periodKey: win.periodKey, spent, limit, pct },
+          },
+        });
+      }
+
+      // 2. 80% Warning Alert (in-app + push)
+      if (pct >= 80 && spentPaise < limitPaise && notifPrefs.budget80Alert !== false) {
+        await createInAppNotificationSafe({
+          userObj: ownerUser,
+          payload: {
+            user: ownerUser._id,
+            familyId: familyId || budget.familyId || null,
+            title: `Budget Warning (80%+): ${label}`,
+            message: `Heads up! You have spent ${pct}% (₹${spentStr} of ₹${limitStr}) of your ${label} budget.`,
+            type: 'budget_80_alert',
+            relatedId: budget._id,
+            amount: spent,
+            deepLink,
+            dedupeKey: `budget80:${budget._id}:${win.periodKey}`,
+            metadata: { periodKey: win.periodKey, spent, limit, pct },
+          },
+        });
+      }
+
+      // 3. 100% Budget Reached
+      if (spentPaise === limitPaise) {
+        if (notifPrefs.budget100Alert !== false) {
+          await createInAppNotificationSafe({
+            userObj: ownerUser,
+            payload: {
+              user: ownerUser._id,
+              familyId: familyId || budget.familyId || null,
+              title: `Budget Limit Reached: ${label}`,
+              message: `You have reached 100% of your ${label} budget of ₹${limitStr}.`,
+              type: 'budget_reached',
+              relatedId: budget._id,
+              amount: limit,
+              deepLink,
+              dedupeKey: `budget100:${budget._id}:${win.periodKey}`,
+              metadata: { periodKey: win.periodKey, spent, limit, pct: 100 },
+            },
           });
         }
 
@@ -580,15 +669,11 @@ const evaluateBudgetSmsAlerts = async ({
           retryDelayMs,
         });
         if (smsRes.sent) smsSent++;
-      } else if (spent > limit) {
-        const existingInApp = await Notification.findOne({
-          user: ownerUser._id,
-          relatedId: budget._id,
-          type: 'budget_exceeded',
-          'metadata.periodKey': win.periodKey,
-        });
-        if (!existingInApp) {
-          await Notification.create({
+      } else if (spentPaise > limitPaise) {
+        // 4. >100% Budget Exceeded
+        await createInAppNotificationSafe({
+          userObj: ownerUser,
+          payload: {
             user: ownerUser._id,
             familyId: familyId || budget.familyId || null,
             title: `Budget Exceeded: ${label}`,
@@ -596,9 +681,11 @@ const evaluateBudgetSmsAlerts = async ({
             type: 'budget_exceeded',
             relatedId: budget._id,
             amount: spent,
-            metadata: { periodKey: win.periodKey, spent, limit },
-          });
-        }
+            deepLink,
+            dedupeKey: `budgetOver:${budget._id}:${win.periodKey}`,
+            metadata: { periodKey: win.periodKey, spent, limit, pct },
+          },
+        });
 
         const smsMsg = `Budget Alert: Your ${label} budget of Rs. ${limitStr} has been exceeded. Current spending is Rs. ${spentStr}. Please review your expenses. - ERM`;
         const smsRes = await dispatchIdempotentSms({
@@ -687,4 +774,5 @@ module.exports = {
   getBudgetPeriodWindow,
   getDatePartsInTimezone,
   canSendSmsToUser,
+  createInAppNotificationSafe,
 };

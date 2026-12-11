@@ -276,6 +276,11 @@ const getFamilyDetails = async (req, res) => {
         if (!ctx.isHead && String(m.userId || '') !== String(req.user._id)) {
           delete formatted.monthlyBudget;
           delete formatted.notes;
+          delete formatted.email;
+          if (formatted.phoneNumber) {
+            const d = String(formatted.phoneNumber).slice(-4);
+            formatted.phoneNumber = `******${d}`;
+          }
         }
         return formatted;
       });
@@ -297,6 +302,82 @@ const getFamilyDetails = async (req, res) => {
   } catch (err) {
     console.error('[Workspace] getFamilyDetails error:', err);
     res.status(500).json({ success: false, message: 'Error retrieving family details.' });
+  }
+};
+
+// Edit Family Group Name / Currency (Head of Family ONLY)
+const updateFamilyWorkspace = async (req, res) => {
+  try {
+    if (!isDbReady()) {
+      return res.status(503).json({ success: false, message: 'Database connection required.' });
+    }
+    const { workspaceId } = req.params;
+    const { name, currency } = req.body;
+    const ctx = await resolveFamilyContext(req.user, workspaceId);
+    if (!ctx.authorized) return res.status(ctx.status).json({ success: false, message: ctx.message });
+    if (!ctx.isHead) return res.status(403).json({ success: false, message: 'Only Head of Family can edit family details.' });
+
+    if (name && name.trim()) ctx.workspace.name = name.trim();
+    if (currency && currency.trim()) ctx.workspace.currency = currency.trim().toUpperCase();
+    await ctx.workspace.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'Family group details updated.',
+      workspace: ctx.workspace,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to update family details.' });
+  }
+};
+
+// Leave Family Group (Normal Family Member ONLY)
+const leaveFamilyWorkspace = async (req, res) => {
+  try {
+    if (!isDbReady()) {
+      return res.status(503).json({ success: false, message: 'Database connection required.' });
+    }
+    const { workspaceId } = req.params;
+    const ctx = await resolveFamilyContext(req.user, workspaceId);
+    if (!ctx.authorized) return res.status(ctx.status).json({ success: false, message: ctx.message });
+    if (ctx.isHead) {
+      return res.status(400).json({
+        success: false,
+        message: 'Head of Family cannot leave the family group directly. Remove members or delete the group instead.',
+      });
+    }
+
+    const member = ctx.member;
+    if (!member) return res.status(404).json({ success: false, message: 'Membership not found.' });
+
+    member.status = 'removed';
+    member.deactivatedAt = new Date();
+    await member.save();
+
+    const sub = ctx.workspace.members.find(
+      (m) => String(m._id) === String(member._id) || String(m.user || '') === String(req.user._id)
+    );
+    if (sub) {
+      sub.status = 'removed';
+      sub.deactivatedAt = new Date();
+      await ctx.workspace.save();
+    }
+
+    await createFamilyNotification({
+      userId: ctx.workspace.owner,
+      familyId: ctx.workspace._id,
+      relatedId: member._id,
+      title: 'Family Member Left',
+      message: `${member.fullName} has left ${ctx.workspace.name}.`,
+      type: 'family_activity',
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `You have left ${ctx.workspace.name}.`,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to leave family group.' });
   }
 };
 
@@ -818,28 +899,42 @@ const getFamilySummary = async (req, res) => {
       if (end) txQuery.date.$lte = end;
     }
 
-    const transactions = await Transaction.find(txQuery).sort({ date: -1 });
+    // Load privacySettings for all active family users so shared view honors member privacy controls
+    const privacyByUserId = new Map();
+    if (activeUserIds.length > 0) {
+      const usersPriv = await User.find({ _id: { $in: activeUserIds } }).select('privacySettings');
+      usersPriv.forEach((u) => {
+        privacyByUserId.set(String(u._id), u.privacySettings || {});
+      });
+    }
+    const isSelfReq = (uid) => String(uid || '') === String(req.user._id);
+    const canShare = (uid, flag) => {
+      if (isSelfReq(uid)) return true;
+      const p = privacyByUserId.get(String(uid));
+      if (!p || p[flag] === undefined) return true;
+      return Boolean(p[flag]);
+    };
+
+    const allRawTransactions = await Transaction.find(txQuery).sort({ date: -1 });
+    const transactions = allRawTransactions.filter((t) => {
+      if (!canShare(t.user, 'shareTransactionsWithFamily')) return false;
+      if (t.type === 'credit' && !canShare(t.user, 'shareIncomeWithFamily')) return false;
+      if (t.type === 'debit' && !canShare(t.user, 'shareExpensesWithFamily')) return false;
+      return true;
+    });
 
     // Recurring payments across family
     const recurringQuery = buildFamilyRecordScopeQuery(ctx.workspace._id, activeUserIds, targetMemberUserId);
-    const recurringPayments = await RecurringPayment.find({
+    const allRecurringPayments = await RecurringPayment.find({
       ...recurringQuery,
       status: 'Active',
     }).sort({ nextDueDate: 1 });
+    const recurringPayments = allRecurringPayments.filter((r) => canShare(r.user, 'shareRecurringWithFamily'));
 
     // Budgets across family (current month/year or filtered year)
     const now = new Date();
     const refMonth = start ? start.getMonth() + 1 : now.getMonth() + 1;
     const refYear = start ? start.getFullYear() : now.getFullYear();
-    const budgetQuery = {
-      ...buildFamilyRecordScopeQuery(ctx.workspace._id, activeUserIds, targetMemberUserId),
-      status: 'active',
-      $or: [
-        { period: 'monthly', month: refMonth, year: refYear },
-        { period: 'yearly', year: refYear },
-      ],
-    };
-    // Note: buildFamilyRecordScopeQuery may also use $or, so combine via $and
     const combinedBudgetQuery = {
       $and: [
         buildFamilyRecordScopeQuery(ctx.workspace._id, activeUserIds, targetMemberUserId),
@@ -852,7 +947,8 @@ const getFamilySummary = async (req, res) => {
         },
       ],
     };
-    const budgets = await Budget.find(combinedBudgetQuery);
+    const allBudgets = await Budget.find(combinedBudgetQuery);
+    const budgets = allBudgets.filter((b) => canShare(b.user, 'shareBudgetsWithFamily'));
 
     // Initialize member summary map (include active & inactive members, plus any historical removed member present in transactions)
     const memberStatsMap = new Map();
@@ -1012,18 +1108,24 @@ const getFamilySummary = async (req, res) => {
     }).select('user category amount');
 
     const monthSpendByUserCat = {};
+    const monthSpendByUserTotal = {};
     budgetMonthTxs.forEach((tx) => {
       const u = String(tx.user);
       const c = tx.category || 'General Expense';
+      const amt = Number(tx.amount) || 0;
       if (!monthSpendByUserCat[u]) monthSpendByUserCat[u] = {};
-      monthSpendByUserCat[u][c] = (monthSpendByUserCat[u][c] || 0) + (Number(tx.amount) || 0);
+      monthSpendByUserCat[u][c] = (monthSpendByUserCat[u][c] || 0) + amt;
+      monthSpendByUserTotal[u] = (monthSpendByUserTotal[u] || 0) + amt;
     });
+
+    const isOverallCat = (cat) => ['overall', 'all', 'all categories'].includes(String(cat || '').trim().toLowerCase());
 
     budgets.forEach((b) => {
       const mem = memberByUserId.get(String(b.user));
       const entry = mem ? memberStatsMap.get(String(mem._id)) : null;
       const bAmt = Number(b.amount) || 0;
-      const spent = (monthSpendByUserCat[String(b.user)]?.[b.category]) || 0;
+      const uKey = String(b.user);
+      const spent = isOverallCat(b.category) ? (monthSpendByUserTotal[uKey] || 0) : (monthSpendByUserCat[uKey]?.[b.category] || 0);
       const rem = Math.max(0, bAmt - spent);
       const pct = bAmt > 0 ? Math.min(100, Math.round((spent / bAmt) * 100)) : 0;
 
@@ -1149,6 +1251,8 @@ const getFamilySummary = async (req, res) => {
 module.exports = {
   getWorkspaces,
   createFamilyWorkspace,
+  updateFamilyWorkspace,
+  leaveFamilyWorkspace,
   getFamilyDetails,
   inviteMember,
   updateMember,

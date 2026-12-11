@@ -5,6 +5,7 @@ const {
   getRecurringPayments,
   getRecurringById,
   updateRecurringPayment,
+  updateRecurringStatus,
   deleteRecurringPayment,
   markAsPaid,
 } = require('../controllers/recurringController');
@@ -14,8 +15,8 @@ router.post('/', protect, createRecurringPayment);
 router.get('/', protect, getRecurringPayments);
 router.get('/:id', protect, getRecurringById);
 router.put('/:id', protect, updateRecurringPayment);
+router.patch('/:id/status', protect, updateRecurringStatus);
 router.delete('/:id', protect, deleteRecurringPayment);
 router.post('/:id/pay', protect, markAsPaid);
 
 module.exports = router;
-

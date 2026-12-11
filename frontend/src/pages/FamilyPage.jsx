@@ -60,6 +60,20 @@ export const FamilyPage = () => {
   const [familySummary, setFamilySummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [summaryLoading, setSummaryLoading] = useState(false);
+  const [pageError, setPageError] = useState('');
+  const [pageSuccess, setPageSuccess] = useState('');
+
+  // Edit Family Name & Privacy Settings
+  const [showEditFamilyModal, setShowEditFamilyModal] = useState(false);
+  const [editFamilyName, setEditFamilyName] = useState('');
+  const [updatingFamily, setUpdatingFamily] = useState(false);
+  const [savingPrivacy, setSavingPrivacy] = useState(false);
+  const [privacySettings, setPrivacySettings] = useState({
+    shareIncomeWithFamily: user?.privacySettings?.shareIncomeWithFamily !== false,
+    shareExpensesWithFamily: user?.privacySettings?.shareExpensesWithFamily !== false,
+    shareBudgetsWithFamily: user?.privacySettings?.shareBudgetsWithFamily !== false,
+    shareRecurringWithFamily: user?.privacySettings?.shareRecurringWithFamily !== false,
+  });
 
   // Dashboard filters (Head of Family)
   const [timeframe, setTimeframe] = useState('all'); // 'all' | 'today' | 'week' | 'month' | 'last_month' | 'year' | 'custom'
@@ -217,11 +231,63 @@ export const FamilyPage = () => {
         } else {
           setFamilySummary(null);
         }
+      } else {
+        setPageError(res?.message || 'Unable to load family data.');
       }
     } catch (err) {
       console.error('Error fetching family data:', err);
+      setPageError(err.message || 'Unable to load family workspace.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleUpdateFamily = async (e) => {
+    e.preventDefault();
+    if (!editFamilyName.trim() || !familyWorkspace) return;
+    setUpdatingFamily(true);
+    setPageError('');
+    try {
+      await api.updateFamilyWorkspace(familyWorkspace._id, { name: editFamilyName.trim() });
+      setShowEditFamilyModal(false);
+      setPageSuccess('Family group name updated.');
+      setTimeout(() => setPageSuccess(''), 3500);
+      fetchWorkspacesAndSummary(familyWorkspace._id);
+    } catch (err) {
+      setPageError(err.message || 'Failed to update family group.');
+    } finally {
+      setUpdatingFamily(false);
+    }
+  };
+
+  const handleLeaveFamily = async () => {
+    if (!familyWorkspace) return;
+    if (!window.confirm(`Leave "${familyWorkspace.name}"? You will no longer share records with this family group.`)) return;
+    setPageError('');
+    try {
+      await api.leaveFamilyWorkspace(familyWorkspace._id);
+      setPageSuccess(`You left ${familyWorkspace.name}.`);
+      setTimeout(() => setPageSuccess(''), 3500);
+      setFamilyWorkspace(null);
+      fetchWorkspacesAndSummary();
+    } catch (err) {
+      setPageError(err.message || 'Failed to leave family group.');
+    }
+  };
+
+  const handleTogglePrivacy = async (field) => {
+    const next = { ...privacySettings, [field]: !privacySettings[field] };
+    setPrivacySettings(next);
+    setSavingPrivacy(true);
+    try {
+      await api.updatePreferences({ privacySettings: next });
+      if (familyWorkspace && isHeadOfFamily) {
+        fetchSummaryForWorkspace(familyWorkspace);
+      }
+    } catch (err) {
+      setPageError(err.message || 'Failed to save privacy settings.');
+    } finally {
+      setSavingPrivacy(false);
     }
   };
 
@@ -710,6 +776,20 @@ export const FamilyPage = () => {
         </div>
       </div>
 
+      {pageError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between text-xs text-rose-700">
+          <span className="flex items-center gap-2 font-semibold"><AlertCircle className="w-4 h-4 shrink-0" /> {pageError}</span>
+          <button onClick={() => setPageError('')} className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-bold">Dismiss</button>
+        </div>
+      )}
+
+      {pageSuccess && (
+        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-xs font-bold text-emerald-700">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{pageSuccess}</span>
+        </div>
+      )}
+
       {/* Pending Family Invitations Received (with Accept & Reject + Details) */}
       {pendingInvitations.length > 0 && (
         <div className="space-y-3">
@@ -795,7 +875,25 @@ export const FamilyPage = () => {
                 <Crown className="w-3.5 h-3.5 text-amber-400" />
                 <span>{isHeadOfFamily ? 'Head of Family Oversight' : 'Family Member Workspace'}</span>
               </div>
-              <h2 className="text-2xl sm:text-3xl font-black text-white">{familyWorkspace.name}</h2>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-2xl sm:text-3xl font-black text-white">{familyWorkspace.name}</h2>
+                {isHeadOfFamily ? (
+                  <button
+                    onClick={() => { setEditFamilyName(familyWorkspace.name); setShowEditFamilyModal(true); }}
+                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors"
+                    title="Rename Family Group"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleLeaveFamily}
+                    className="px-3 py-1 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-300/30 text-rose-100 text-[11px] font-bold transition-colors"
+                  >
+                    Leave Family
+                  </button>
+                )}
+              </div>
               <p className="text-xs text-brand-300 mt-1">
                 {(familyWorkspace.members || []).filter((m) => m.status === 'active').length} Active Member(s) •{' '}
                 {isHeadOfFamily
@@ -1642,6 +1740,68 @@ export const FamilyPage = () => {
               })}
             </div>
           </div>
+
+          {/* Member Privacy & Data Sharing Settings */}
+          <div className="bg-white rounded-3xl border border-purple-100 p-5 sm:p-6 shadow-2xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-brand-600" />
+                <h3 className="text-sm font-extrabold text-slate-900">My Family Sharing & Privacy Controls</h3>
+              </div>
+              {savingPrivacy && <span className="text-[11px] text-brand-600 font-bold">Saving...</span>}
+            </div>
+            <p className="text-xs text-slate-500">
+              Control which of your personal records are visible in Head of Family summary calculations.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {[
+                { key: 'shareIncomeWithFamily', label: 'Share Income Totals' },
+                { key: 'shareExpensesWithFamily', label: 'Share Expense Totals' },
+                { key: 'shareBudgetsWithFamily', label: 'Share Monthly Budgets' },
+                { key: 'shareRecurringWithFamily', label: 'Share Recurring EMIs' },
+              ].map((opt) => (
+                <label key={opt.key} className="flex items-center justify-between p-3 rounded-2xl bg-purple-50/40 border border-purple-100 cursor-pointer text-xs font-bold text-slate-700">
+                  <span>{opt.label}</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(privacySettings[opt.key])}
+                    onChange={() => handleTogglePrivacy(opt.key)}
+                    className="w-4 h-4 text-brand-600 rounded border-slate-300"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT FAMILY NAME MODAL */}
+      {showEditFamilyModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-purple-100">
+            <div className="flex items-center justify-between pb-3 border-b border-purple-100">
+              <h3 className="text-base font-bold text-slate-900">Edit Family Group</h3>
+              <button onClick={() => setShowEditFamilyModal(false)} className="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+            </div>
+            <form onSubmit={handleUpdateFamily} className="space-y-4 mt-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Family Group Name *</label>
+                <input
+                  type="text"
+                  value={editFamilyName}
+                  onChange={(e) => setEditFamilyName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-900 font-bold"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setShowEditFamilyModal(false)} className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">Cancel</button>
+                <button type="submit" disabled={updatingFamily} className="px-4 py-2 rounded-xl bg-brand-600 text-white text-xs font-bold disabled:opacity-50">
+                  {updatingFamily ? 'Saving...' : 'Save Name'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
@@ -1889,6 +2049,68 @@ export const FamilyPage = () => {
                 Close
               </button>
             </div>
+          </div>
+
+          {/* Member Privacy & Data Sharing Settings */}
+          <div className="bg-white rounded-3xl border border-purple-100 p-5 sm:p-6 shadow-2xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-brand-600" />
+                <h3 className="text-sm font-extrabold text-slate-900">My Family Sharing & Privacy Controls</h3>
+              </div>
+              {savingPrivacy && <span className="text-[11px] text-brand-600 font-bold">Saving...</span>}
+            </div>
+            <p className="text-xs text-slate-500">
+              Control which of your personal records are visible in Head of Family summary calculations.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {[
+                { key: 'shareIncomeWithFamily', label: 'Share Income Totals' },
+                { key: 'shareExpensesWithFamily', label: 'Share Expense Totals' },
+                { key: 'shareBudgetsWithFamily', label: 'Share Monthly Budgets' },
+                { key: 'shareRecurringWithFamily', label: 'Share Recurring EMIs' },
+              ].map((opt) => (
+                <label key={opt.key} className="flex items-center justify-between p-3 rounded-2xl bg-purple-50/40 border border-purple-100 cursor-pointer text-xs font-bold text-slate-700">
+                  <span>{opt.label}</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(privacySettings[opt.key])}
+                    onChange={() => handleTogglePrivacy(opt.key)}
+                    className="w-4 h-4 text-brand-600 rounded border-slate-300"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT FAMILY NAME MODAL */}
+      {showEditFamilyModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-purple-100">
+            <div className="flex items-center justify-between pb-3 border-b border-purple-100">
+              <h3 className="text-base font-bold text-slate-900">Edit Family Group</h3>
+              <button onClick={() => setShowEditFamilyModal(false)} className="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+            </div>
+            <form onSubmit={handleUpdateFamily} className="space-y-4 mt-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Family Group Name *</label>
+                <input
+                  type="text"
+                  value={editFamilyName}
+                  onChange={(e) => setEditFamilyName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-900 font-bold"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setShowEditFamilyModal(false)} className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">Cancel</button>
+                <button type="submit" disabled={updatingFamily} className="px-4 py-2 rounded-xl bg-brand-600 text-white text-xs font-bold disabled:opacity-50">
+                  {updatingFamily ? 'Saving...' : 'Save Name'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -2164,6 +2386,68 @@ export const FamilyPage = () => {
               )}
             </div>
           </div>
+
+          {/* Member Privacy & Data Sharing Settings */}
+          <div className="bg-white rounded-3xl border border-purple-100 p-5 sm:p-6 shadow-2xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-brand-600" />
+                <h3 className="text-sm font-extrabold text-slate-900">My Family Sharing & Privacy Controls</h3>
+              </div>
+              {savingPrivacy && <span className="text-[11px] text-brand-600 font-bold">Saving...</span>}
+            </div>
+            <p className="text-xs text-slate-500">
+              Control which of your personal records are visible in Head of Family summary calculations.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {[
+                { key: 'shareIncomeWithFamily', label: 'Share Income Totals' },
+                { key: 'shareExpensesWithFamily', label: 'Share Expense Totals' },
+                { key: 'shareBudgetsWithFamily', label: 'Share Monthly Budgets' },
+                { key: 'shareRecurringWithFamily', label: 'Share Recurring EMIs' },
+              ].map((opt) => (
+                <label key={opt.key} className="flex items-center justify-between p-3 rounded-2xl bg-purple-50/40 border border-purple-100 cursor-pointer text-xs font-bold text-slate-700">
+                  <span>{opt.label}</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(privacySettings[opt.key])}
+                    onChange={() => handleTogglePrivacy(opt.key)}
+                    className="w-4 h-4 text-brand-600 rounded border-slate-300"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT FAMILY NAME MODAL */}
+      {showEditFamilyModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-purple-100">
+            <div className="flex items-center justify-between pb-3 border-b border-purple-100">
+              <h3 className="text-base font-bold text-slate-900">Edit Family Group</h3>
+              <button onClick={() => setShowEditFamilyModal(false)} className="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+            </div>
+            <form onSubmit={handleUpdateFamily} className="space-y-4 mt-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Family Group Name *</label>
+                <input
+                  type="text"
+                  value={editFamilyName}
+                  onChange={(e) => setEditFamilyName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-900 font-bold"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setShowEditFamilyModal(false)} className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">Cancel</button>
+                <button type="submit" disabled={updatingFamily} className="px-4 py-2 rounded-xl bg-brand-600 text-white text-xs font-bold disabled:opacity-50">
+                  {updatingFamily ? 'Saving...' : 'Save Name'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
@@ -2200,6 +2484,68 @@ export const FamilyPage = () => {
                 {actionLoading ? 'Processing...' : confirmDialog.confirmLabel}
               </button>
             </div>
+          </div>
+
+          {/* Member Privacy & Data Sharing Settings */}
+          <div className="bg-white rounded-3xl border border-purple-100 p-5 sm:p-6 shadow-2xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-brand-600" />
+                <h3 className="text-sm font-extrabold text-slate-900">My Family Sharing & Privacy Controls</h3>
+              </div>
+              {savingPrivacy && <span className="text-[11px] text-brand-600 font-bold">Saving...</span>}
+            </div>
+            <p className="text-xs text-slate-500">
+              Control which of your personal records are visible in Head of Family summary calculations.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {[
+                { key: 'shareIncomeWithFamily', label: 'Share Income Totals' },
+                { key: 'shareExpensesWithFamily', label: 'Share Expense Totals' },
+                { key: 'shareBudgetsWithFamily', label: 'Share Monthly Budgets' },
+                { key: 'shareRecurringWithFamily', label: 'Share Recurring EMIs' },
+              ].map((opt) => (
+                <label key={opt.key} className="flex items-center justify-between p-3 rounded-2xl bg-purple-50/40 border border-purple-100 cursor-pointer text-xs font-bold text-slate-700">
+                  <span>{opt.label}</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(privacySettings[opt.key])}
+                    onChange={() => handleTogglePrivacy(opt.key)}
+                    className="w-4 h-4 text-brand-600 rounded border-slate-300"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT FAMILY NAME MODAL */}
+      {showEditFamilyModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-purple-100">
+            <div className="flex items-center justify-between pb-3 border-b border-purple-100">
+              <h3 className="text-base font-bold text-slate-900">Edit Family Group</h3>
+              <button onClick={() => setShowEditFamilyModal(false)} className="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+            </div>
+            <form onSubmit={handleUpdateFamily} className="space-y-4 mt-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Family Group Name *</label>
+                <input
+                  type="text"
+                  value={editFamilyName}
+                  onChange={(e) => setEditFamilyName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-900 font-bold"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setShowEditFamilyModal(false)} className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600">Cancel</button>
+                <button type="submit" disabled={updatingFamily} className="px-4 py-2 rounded-xl bg-brand-600 text-white text-xs font-bold disabled:opacity-50">
+                  {updatingFamily ? 'Saving...' : 'Save Name'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -1,12 +1,23 @@
 import { Platform } from 'react-native';
-import { DEFAULT_LIVE_API_URL, LOCAL_WIFI_API_URL } from '../config/env';
+import { DEFAULT_LIVE_API_URL } from '../config/env';
 
-// Start with live URL, or local Wi-Fi if testing locally
 let currentApiUrl = DEFAULT_LIVE_API_URL;
 let userToken: string | null = null;
+let userRefreshToken: string | null = null;
+let onTokenRefreshed: ((token: string, refreshToken: string | null) => void) | null = null;
+let onSessionExpired: (() => void) | null = null;
 
-export const setAuthToken = (token: string | null) => {
+export const setAuthToken = (token: string | null, refreshToken: string | null = null) => {
   userToken = token;
+  if (refreshToken !== undefined) userRefreshToken = refreshToken;
+};
+
+export const setTokenCallbacks = (
+  refreshed: (token: string, refreshToken: string | null) => void,
+  expired: () => void
+) => {
+  onTokenRefreshed = refreshed;
+  onSessionExpired = expired;
 };
 
 export const setApiUrl = (url: string) => {
@@ -24,6 +35,53 @@ const getHeaders = () => {
     headers['Authorization'] = `Bearer ${userToken}`;
   }
   return headers;
+};
+
+const apiFetch = async (path: string, options: RequestInit = {}, timeoutMs = 15000, allowRetry = true): Promise<any> => {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${currentApiUrl}${path}`, {
+      ...options,
+      headers: {
+        ...getHeaders(),
+        ...(options.headers || {}),
+      },
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && allowRetry && userRefreshToken && !path.includes('/auth/refresh')) {
+      try {
+        const refRes = await fetch(`${currentApiUrl}/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refreshToken: userRefreshToken }),
+        });
+        const refData = await refRes.json().catch(() => ({}));
+        if (refRes.ok && refData?.token) {
+          userToken = refData.token;
+          if (refData.refreshToken) userRefreshToken = refData.refreshToken;
+          onTokenRefreshed?.(userToken!, userRefreshToken);
+          return apiFetch(path, options, timeoutMs, false);
+        } else if (refRes.status === 401 || refRes.status === 403) {
+          onSessionExpired?.();
+        }
+      } catch {
+        // leave network errors untouched
+      }
+    }
+    if (!res.ok) {
+      throw new Error(data.message || `Request failed (${res.status})`);
+    }
+    return data;
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Request timed out. Please check your internet connection.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(id);
+  }
 };
 
 const handleRes = async (res: Response) => {
@@ -111,16 +169,14 @@ export const MobileAPI = {
   },
 
   // Dashboard
-  getDashboardSummary: async () => {
-    const res = await fetch(`${currentApiUrl}/dashboard/summary`, { headers: getHeaders() });
-    return handleRes(res);
+  getDashboardSummary: async (timeframe: 'weekly' | 'monthly' | 'yearly' = 'monthly') => {
+    return apiFetch(`/dashboard/summary?timeframe=${timeframe}`);
   },
 
   // Transactions
   getTransactions: async (params: Record<string, string> = {}) => {
     const query = new URLSearchParams(params).toString();
-    const res = await fetch(`${currentApiUrl}/transactions?${query}`, { headers: getHeaders() });
-    return handleRes(res);
+    return apiFetch(`/transactions?${query}`);
   },
 
   createTransaction: async (data: {
@@ -128,72 +184,92 @@ export const MobileAPI = {
     amount: number;
     date: string;
     category: string;
+    title?: string;
     reason?: string;
+    paymentMethod?: string;
+    accountId?: string;
+    clientTxnId?: string;
     referenceNumber?: string;
   }) => {
-    const res = await fetch(`${currentApiUrl}/transactions`, {
+    return apiFetch('/transactions', {
       method: 'POST',
-      headers: getHeaders(),
       body: JSON.stringify(data),
     });
-    return handleRes(res);
+  },
+
+  updateTransaction: async (id: string, data: any) => {
+    return apiFetch(`/transactions/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  },
+
+  syncOfflineTransactions: async (transactions: any[]) => {
+    return apiFetch('/transactions/sync', {
+      method: 'POST',
+      body: JSON.stringify({ transactions }),
+    });
+  },
+
+  getCategories: async () => {
+    return apiFetch('/transactions/categories');
+  },
+
+  addCustomCategory: async (type: 'income' | 'expense', name: string) => {
+    return apiFetch('/transactions/categories', {
+      method: 'POST',
+      body: JSON.stringify({ type, name }),
+    });
   },
 
   deleteTransaction: async (id: string) => {
-    const res = await fetch(`${currentApiUrl}/transactions/${id}`, {
-      method: 'DELETE',
-      headers: getHeaders(),
-    });
-    return handleRes(res);
+    return apiFetch(`/transactions/${id}`, { method: 'DELETE' });
   },
 
   // Recurring Payments
   getRecurring: async (params: Record<string, string> = {}) => {
     const query = new URLSearchParams(params).toString();
-    const res = await fetch(`${currentApiUrl}/recurring?${query}`, { headers: getHeaders() });
-    return handleRes(res);
+    return apiFetch(`/recurring?${query}`);
   },
 
   createRecurring: async (data: {
     title: string;
     paymentType: string;
     recurrenceType: string;
+    customIntervalDays?: number;
     dueDate: string;
     amount: number;
     reason?: string;
   }) => {
-    const res = await fetch(`${currentApiUrl}/recurring`, {
+    return apiFetch('/recurring', {
       method: 'POST',
-      headers: getHeaders(),
       body: JSON.stringify(data),
     });
-    return handleRes(res);
   },
 
   updateRecurring: async (id: string, data: any) => {
-    const res = await fetch(`${currentApiUrl}/recurring/${id}`, {
+    return apiFetch(`/recurring/${id}`, {
       method: 'PUT',
-      headers: getHeaders(),
       body: JSON.stringify(data),
     });
-    return handleRes(res);
+  },
+
+  updateRecurringStatus: async (id: string, status: 'Active' | 'Paused') => {
+    return apiFetch(`/recurring/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
   },
 
   markAsPaid: async (id: string) => {
-    const res = await fetch(`${currentApiUrl}/recurring/${id}/pay`, {
+    return apiFetch(`/recurring/${id}/pay`, {
       method: 'POST',
-      headers: getHeaders(),
       body: JSON.stringify({}),
     });
-    return handleRes(res);
   },
 
   deleteRecurring: async (id: string) => {
-    const res = await fetch(`${currentApiUrl}/recurring/${id}`, {
-      method: 'DELETE',
-      headers: getHeaders(),
-    });
-    return handleRes(res);
+    return apiFetch(`/recurring/${id}`, { method: 'DELETE' });
   },
 
   // Reports
@@ -271,12 +347,19 @@ export const MobileAPI = {
     return handleRes(res);
   },
 
-  archiveAccount: async (id: string) => {
-    const res = await fetch(`${currentApiUrl}/accounts/${id}`, {
-      method: 'DELETE',
-      headers: getHeaders(),
+  updateAccount: async (id: string, data: any) => {
+    return apiFetch(`/accounts/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
     });
-    return handleRes(res);
+  },
+
+  getAccountHistory: async (id: string) => {
+    return apiFetch(`/accounts/${id}/history`);
+  },
+
+  archiveAccount: async (id: string) => {
+    return apiFetch(`/accounts/${id}`, { method: 'DELETE' });
   },
 
   // Workspaces & Family
@@ -431,36 +514,34 @@ export const MobileAPI = {
 
   // Planning: Budgets & Savings Goals
   getBudgets: async (workspaceId?: string) => {
-    const url = workspaceId ? `${currentApiUrl}/planning/budgets?workspaceId=${workspaceId}` : `${currentApiUrl}/planning/budgets`;
-    const res = await fetch(url, { headers: getHeaders() });
-    return handleRes(res);
+    const url = workspaceId ? `/planning/budgets?workspaceId=${workspaceId}` : `/planning/budgets`;
+    return apiFetch(url);
   },
 
-  createBudget: async (data: { category: string; monthlyLimit: number; period?: string; workspaceId?: string }) => {
-    const res = await fetch(`${currentApiUrl}/planning/budgets`, {
+  createBudget: async (data: { category: string; monthlyLimit?: number; amount?: number; period?: string; workspaceId?: string }) => {
+    return apiFetch('/planning/budgets', {
       method: 'POST',
-      headers: getHeaders(),
-      body: JSON.stringify(data),
+      body: JSON.stringify({
+        category: data.category,
+        amount: data.amount ?? data.monthlyLimit,
+        period: data.period || 'monthly',
+        workspaceId: data.workspaceId,
+      }),
     });
-    return handleRes(res);
   },
 
   deleteBudget: async (id: string) => {
-    const res = await fetch(`${currentApiUrl}/planning/budgets/${id}`, {
-      method: 'DELETE',
-      headers: getHeaders(),
-    });
-    return handleRes(res);
+    return apiFetch(`/planning/budgets/${id}`, { method: 'DELETE' });
   },
 
   getSavingsGoals: async (workspaceId?: string) => {
-    const url = workspaceId ? `${currentApiUrl}/planning/goals?workspaceId=${workspaceId}` : `${currentApiUrl}/planning/goals`;
-    const res = await fetch(url, { headers: getHeaders() });
-    return handleRes(res);
+    const url = workspaceId ? `/planning/savings-goals?workspaceId=${workspaceId}` : `/planning/savings-goals`;
+    return apiFetch(url);
   },
 
   createSavingsGoal: async (data: {
-    name: string;
+    goalName?: string;
+    name?: string;
     targetAmount: number;
     initialDeposit?: number;
     category?: string;
@@ -468,29 +549,31 @@ export const MobileAPI = {
     notes?: string;
     workspaceId?: string;
   }) => {
-    const res = await fetch(`${currentApiUrl}/planning/goals`, {
+    return apiFetch('/planning/savings-goals', {
       method: 'POST',
-      headers: getHeaders(),
-      body: JSON.stringify(data),
+      body: JSON.stringify({
+        ...data,
+        goalName: data.goalName ?? data.name,
+      }),
     });
-    return handleRes(res);
   },
 
-  addGoalContribution: async (goalId: string, amount: number, notes?: string) => {
-    const res = await fetch(`${currentApiUrl}/planning/goals/${goalId}/deposit`, {
-      method: 'POST',
-      headers: getHeaders(),
-      body: JSON.stringify({ amount, notes }),
+  updateSavingsGoal: async (id: string, data: any) => {
+    return apiFetch(`/planning/savings-goals/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
     });
-    return handleRes(res);
+  },
+
+  addGoalContribution: async (goalId: string, amount: number, notes?: string, accountId?: string) => {
+    return apiFetch(`/planning/savings-goals/${goalId}/contributions`, {
+      method: 'POST',
+      body: JSON.stringify({ amount, notes, accountId }),
+    });
   },
 
   deleteSavingsGoal: async (id: string) => {
-    const res = await fetch(`${currentApiUrl}/planning/goals/${id}`, {
-      method: 'DELETE',
-      headers: getHeaders(),
-    });
-    return handleRes(res);
+    return apiFetch(`/planning/savings-goals/${id}`, { method: 'DELETE' });
   },
 
   // Borrowing & Lending (Loans)
@@ -564,7 +647,63 @@ export const MobileAPI = {
   },
 
   getSmsNotificationLogs: async (limit = 15) => {
-    const res = await fetch(`${currentApiUrl}/notifications/sms-logs?limit=${limit}`, { headers: getHeaders() });
-    return handleRes(res);
+    return apiFetch(`/notifications/sms-logs?limit=${limit}`);
+  },
+
+  // Notifications Cleanup & Family Management Extensions
+  deleteNotification: async (id: string) => {
+    return apiFetch(`/notifications/${id}`, { method: 'DELETE' });
+  },
+
+  clearNotifications: async (scope = 'read') => {
+    return apiFetch(`/notifications?scope=${scope}`, { method: 'DELETE' });
+  },
+
+  updateFamilyWorkspace: async (workspaceId: string, data: { name: string }) => {
+    return apiFetch(`/workspaces/family/${workspaceId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  },
+
+  leaveFamilyWorkspace: async (workspaceId: string) => {
+    return apiFetch(`/workspaces/family/${workspaceId}/leave`, { method: 'POST', body: JSON.stringify({}) });
+  },
+
+  // Preferences, Sessions, AI Assistant & Account Deletion
+  updatePreferences: async (data: any) => {
+    return apiFetch('/profile/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  },
+
+  getSessions: async () => {
+    return apiFetch('/auth/sessions');
+  },
+
+  revokeSession: async (sessionId: string) => {
+    return apiFetch(`/auth/sessions/${sessionId}`, { method: 'DELETE' });
+  },
+
+  logoutSession: async (refreshToken: string | null) => {
+    return apiFetch('/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+    });
+  },
+
+  deleteAccount: async (confirmText = 'DELETE') => {
+    return apiFetch('/profile/account', {
+      method: 'DELETE',
+      body: JSON.stringify({ confirmText }),
+    });
+  },
+
+  queryAssistant: async (question: string) => {
+    return apiFetch('/assistant/query', {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    });
   },
 };

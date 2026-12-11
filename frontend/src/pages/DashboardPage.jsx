@@ -58,11 +58,13 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
   const [data, setData] = useState(null);
   const [familyDash, setFamilyDash] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
+  const [payMsg, setPayMsg] = useState('');
+  const [payingId, setPayingId] = useState(null);
   const [showTour, setShowTour] = useState(false);
 
-  // Timeframe selectors
-  const [trendRange, setTrendRange] = useState('Last 6 Months');
-  const [categoryRange, setCategoryRange] = useState('This Month');
+  // Timeframe selectors ('weekly' | 'monthly' | 'yearly')
+  const [timeframe, setTimeframe] = useState('monthly');
 
   // Recurring Payment Details Modal
   const [selectedRecurringDetail, setSelectedRecurringDetail] = useState(null);
@@ -111,9 +113,10 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
 
   const getCustomerKey = () => (user?.phoneNumber || '').replace(/[^0-9]/g, '').slice(-10) || user?._id || user?.id || 'customer';
 
-  const fetchSummary = async () => {
+  const fetchSummary = async (selectedTf = timeframe) => {
     try {
-      const res = await api.getDashboardSummary();
+      setFetchError('');
+      const res = await api.getDashboardSummary({ timeframe: selectedTf });
       const key = getCustomerKey();
 
       // Read local recurring payments cache from RecurringPage
@@ -203,6 +206,8 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
         try {
           setData(JSON.parse(cached));
         } catch (e) {}
+      } else {
+        setFetchError(err.message || 'Unable to load dashboard summary.');
       }
     } finally {
       setLoading(false);
@@ -210,8 +215,8 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
   };
 
   useEffect(() => {
-    fetchSummary();
-  }, []);
+    fetchSummary(timeframe);
+  }, [timeframe]);
 
   // Check if first-time walkthrough should be displayed
   useEffect(() => {
@@ -232,10 +237,15 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
     setModuleTutorialDone('dashboard');
   };
 
-  // Instant 1-click payment settlement from dashboard
+  // Instant 1-click payment settlement from dashboard (with double-click guard)
   const handlePayDueNow = async (recurringId) => {
+    if (!recurringId || payingId) return;
     try {
+      setPayingId(recurringId);
+      setFetchError('');
       await api.markAsPaid(recurringId);
+      setPayMsg('Recurring payment marked as paid and ledger updated!');
+      setTimeout(() => setPayMsg(''), 4000);
       try {
         confetti({
           particleCount: 50,
@@ -244,9 +254,11 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
           colors: ['#10B981', '#7C3AED', '#A855F7'],
         });
       } catch (e) {}
-      await fetchSummary();
+      await fetchSummary(timeframe);
     } catch (err) {
-      alert(err.message || 'Failed to mark payment as paid');
+      setFetchError(err.message || 'Failed to mark payment as paid');
+    } finally {
+      setPayingId(null);
     }
   };
 
@@ -391,13 +403,63 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
           {/* Add Recurring */}
           <button
             onClick={() => onTriggerAddRecurring ? onTriggerAddRecurring() : setActivePage('recurring')}
-            className="flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-white border border-purple-200 hover:bg-purple-50 text-slate-700 text-xs font-bold shadow-2xs transition-all hover:scale-102"
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-white border border-purple-200 hover:bg-purple-50 text-slate-700 text-xs font-bold shadow-2xs transition-all"
           >
             <RotateCcw className="w-3.5 h-3.5 text-brand-600 stroke-[2.5]" />
             <span>Add Recurring</span>
           </button>
+
+          {/* Create Budget */}
+          <button
+            onClick={() => setActivePage('planning')}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-white border border-purple-200 hover:bg-purple-50 text-slate-700 text-xs font-bold shadow-2xs transition-all"
+          >
+            <TrendingUp className="w-3.5 h-3.5 text-brand-600 stroke-[2.5]" />
+            <span>Create Budget</span>
+          </button>
+
+          {/* View Reports */}
+          <button
+            onClick={() => setActivePage('reports')}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-white border border-purple-200 hover:bg-purple-50 text-slate-700 text-xs font-bold shadow-2xs transition-all"
+          >
+            <BarChart2 className="w-3.5 h-3.5 text-brand-600 stroke-[2.5]" />
+            <span>View Reports</span>
+          </button>
         </div>
       </div>
+
+      {/* Loading Skeleton, Feedback & Error Banners */}
+      {loading && !data && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((k) => (
+            <div key={k} className="h-32 rounded-3xl bg-white border border-purple-100 p-5 animate-pulse">
+              <div className="w-9 h-9 rounded-xl bg-purple-100 mb-3" />
+              <div className="h-3 w-24 bg-slate-100 rounded mb-2" />
+              <div className="h-6 w-32 bg-purple-100 rounded" />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {payMsg && (
+        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{payMsg}</span>
+        </div>
+      )}
+
+      {fetchError && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
+          <span>{fetchError}</span>
+          <button
+            onClick={() => fetchSummary(timeframe)}
+            className="px-3 py-1.5 rounded-xl bg-white border border-rose-200 text-rose-700 font-bold"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Head of Family Live Snapshot Banner (shown when logged in as Head of Family) */}
       {data?.familyContext?.isHeadOfFamily && familyDash?.cards && (
@@ -531,6 +593,92 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
         </div>
       </div>
 
+      {/* Personal Monthly Budget & Pending Overview Strip */}
+      {data && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="p-4 rounded-3xl bg-white border border-purple-100 shadow-purple-sm flex items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                MONTHLY BUDGET
+              </span>
+              <div className="flex items-baseline gap-2 mt-1">
+                <span className="text-lg font-black text-slate-900">
+                  {formatCurrency(data?.budgetSummary?.totalBudget || 0)}
+                </span>
+                <span className="text-[11px] font-bold text-brand-700">
+                  {data?.budgetSummary?.utilizationPercentage || 0}% used
+                </span>
+              </div>
+              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden mt-2">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    (data?.budgetSummary?.utilizationPercentage || 0) >= 100
+                      ? 'bg-rose-500'
+                      : (data?.budgetSummary?.utilizationPercentage || 0) >= 80
+                      ? 'bg-amber-500'
+                      : 'bg-brand-600'
+                  }`}
+                  style={{ width: `${Math.min(100, data?.budgetSummary?.utilizationPercentage || 0)}%` }}
+                />
+              </div>
+            </div>
+            <button
+              onClick={() => setActivePage('planning')}
+              className="px-3 py-1.5 rounded-xl bg-purple-50 text-brand-700 text-[11px] font-bold shrink-0 hover:bg-purple-100"
+            >
+              Budgets
+            </button>
+          </div>
+
+          <div className="p-4 rounded-3xl bg-white border border-purple-100 shadow-purple-sm flex items-center justify-between gap-4">
+            <div>
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                SAVINGS GOALS
+              </span>
+              <div className="flex items-baseline gap-2 mt-1">
+                <span className="text-lg font-black text-emerald-600">
+                  {formatCurrency(data?.savingsGoalsSummary?.totalSaved || 0)}
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  / {formatCurrency(data?.savingsGoalsSummary?.totalTarget || 0)}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                {data?.savingsGoalsSummary?.activeCount || 0} active &bull; {data?.savingsGoalsSummary?.completedCount || 0} completed
+              </p>
+            </div>
+            <button
+              onClick={() => setActivePage('planning')}
+              className="px-3 py-1.5 rounded-xl bg-purple-50 text-brand-700 text-[11px] font-bold shrink-0 hover:bg-purple-100"
+            >
+              Goals
+            </button>
+          </div>
+
+          <div className="p-4 rounded-3xl bg-white border border-purple-100 shadow-purple-sm flex items-center justify-between gap-4">
+            <div>
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                PENDING / DUE NOW
+              </span>
+              <div className="flex items-baseline gap-2 mt-1">
+                <span className={`text-lg font-black ${(data?.pendingPaymentsCount || 0) > 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                  {data?.pendingPaymentsCount || 0} Payment(s)
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                {data?.dueWithin3DaysCount || 0} due within 3 days
+              </p>
+            </div>
+            <button
+              onClick={() => setActivePage('recurring')}
+              className="px-3 py-1.5 rounded-xl bg-purple-50 text-brand-700 text-[11px] font-bold shrink-0 hover:bg-purple-100"
+            >
+              Pay Now
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 2-Column Analytics Cards (Income vs. Expense Trend + Expense by Category) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left Card: Income vs. Expense Trend */}
@@ -565,12 +713,27 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
                 </span>
               </div>
 
-              {/* Timeframe selector pill */}
-              <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-purple-200 bg-white hover:bg-purple-50 text-slate-700 text-xs font-semibold shadow-2xs">
-                <Calendar className="w-3.5 h-3.5 text-brand-600" />
-                <span>{trendRange}</span>
-                <ChevronDown className="w-3 h-3 text-slate-400" />
-              </button>
+              {/* Interactive Timeframe selector */}
+              <div className="flex items-center gap-1 p-1 rounded-xl border border-purple-200 bg-purple-50/50 text-xs">
+                {[
+                  { id: 'weekly', label: 'Weekly' },
+                  { id: 'monthly', label: 'Monthly' },
+                  { id: 'yearly', label: 'Yearly' },
+                ].map((tf) => (
+                  <button
+                    key={tf.id}
+                    type="button"
+                    onClick={() => setTimeframe(tf.id)}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition-colors ${
+                      timeframe === tf.id
+                        ? 'bg-brand-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-brand-700'
+                    }`}
+                  >
+                    {tf.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -645,11 +808,9 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
               </div>
             </div>
 
-            {/* Dropdown pill */}
-            <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-purple-200 bg-white hover:bg-purple-50 text-slate-700 text-xs font-semibold shadow-2xs">
-              <span>{categoryRange}</span>
-              <ChevronDown className="w-3 h-3 text-slate-400" />
-            </button>
+            <span className="px-3 py-1 rounded-xl border border-purple-200 bg-purple-50/50 text-brand-700 text-xs font-semibold capitalize">
+              {timeframe} View
+            </span>
           </div>
 
           {/* Content: Either Empty State with Illustration OR Donut Chart */}
@@ -812,10 +973,11 @@ export const DashboardPage = ({ setActivePage, onTriggerAddTxn, onTriggerAddRecu
             </div>
             <button
               onClick={() => handlePayDueNow(data.dueToday[0]?._id)}
-              className="px-4 py-2 rounded-xl bg-white text-rose-600 hover:bg-rose-50 text-xs font-bold shadow-sm flex items-center justify-center gap-1.5 self-start sm:self-auto transition-transform hover:scale-102"
+              disabled={payingId === data.dueToday[0]?._id}
+              className="px-4 py-2 rounded-xl bg-white text-rose-600 hover:bg-rose-50 text-xs font-bold shadow-sm flex items-center justify-center gap-1.5 self-start sm:self-auto transition-transform disabled:opacity-50"
             >
               <Check className="w-4 h-4 stroke-[2.5]" />
-              <span>Mark as Paid</span>
+              <span>{payingId === data.dueToday[0]?._id ? 'Paying...' : 'Mark as Paid'}</span>
             </button>
           </div>
         )}

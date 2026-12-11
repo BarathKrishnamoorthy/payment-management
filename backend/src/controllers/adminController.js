@@ -9,6 +9,7 @@ const RecurringPayment = require('../models/RecurringPayment');
 const Loan = require('../models/Loan');
 const Account = require('../models/Account');
 const fallbackStore = require('../utils/fallbackStore');
+const { escapeRegex, hashTokenValue, verifyHashedValue } = require('../utils/security');
 
 // Helper to generate Admin JWT
 const generateAdminToken = (admin) => {
@@ -29,28 +30,22 @@ const generateAdminToken = (admin) => {
 
 const isDbReady = () => mongoose.connection.readyState === 1;
 
-// Seed default Super Admin into MongoDB on first boot
+// Seed default Super Admin into MongoDB on first boot only (never overwrites changed passwords)
 const seedDefaultAdminInDb = async () => {
   if (!isDbReady()) return;
   try {
-    let existing = await AdminUser.findOne({ email: 'admin@erm.com' });
-    const salt = await bcrypt.genSalt(10);
-    const correctHash = await bcrypt.hash('Admin@123456', salt);
+    const existing = await AdminUser.findOne({ email: 'admin@erm.com' });
     if (!existing) {
+      const initialPassword = process.env.DEFAULT_ADMIN_PASSWORD || 'Admin@123456';
+      const salt = await bcrypt.genSalt(10);
+      const correctHash = await bcrypt.hash(initialPassword, salt);
       await AdminUser.create({
         name: 'ERM Super Admin',
         email: 'admin@erm.com',
         password: correctHash,
         role: 'superadmin',
       });
-      console.log('[AdminController] Pre-seeded default admin (admin@erm.com) into MongoDB.');
-    } else {
-      // Validate whether the password hash matches Admin@123456; if not, repair it
-      const matches = await bcrypt.compare('Admin@123456', existing.password);
-      if (!matches) {
-        await AdminUser.updateOne({ _id: existing._id }, { $set: { password: correctHash } });
-        console.log('[AdminController] Repaired default admin password hash in MongoDB.');
-      }
+      console.log('[AdminController] Pre-seeded initial admin (admin@erm.com) into MongoDB.');
     }
   } catch (err) {
     console.warn('[AdminController] DB admin seed warning:', err.message);
@@ -90,18 +85,8 @@ const adminLogin = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid admin email or password.' });
     }
 
-    // Verify Password
-    let isMatch = await bcrypt.compare(password, admin.password);
-
-    // Auto-recovery fallback for superadmin if hash had discrepancy
-    if (!isMatch && cleanEmail === 'admin@erm.com' && password === 'Admin@123456') {
-      const salt = await bcrypt.genSalt(10);
-      const correctHash = await bcrypt.hash('Admin@123456', salt);
-      if (isDbReady()) {
-        await AdminUser.updateOne({ email: cleanEmail }, { $set: { password: correctHash } });
-      }
-      isMatch = true;
-    }
+    // Verify Password strictly against stored hash
+    const isMatch = await bcrypt.compare(password, admin.password);
 
     if (!isMatch) {
       return res.status(401).json({ success: false, message: 'Invalid admin email or password.' });
@@ -178,20 +163,27 @@ const adminForgotPassword = async (req, res) => {
       });
     }
 
-    const resetToken = 'rst-' + Math.random().toString(36).substring(2) + Date.now();
+    const resetToken = 'rst-' + require('crypto').randomBytes(24).toString('hex');
+    const hashedResetToken = hashTokenValue(resetToken);
     if (admin.save) {
-      admin.resetPasswordToken = resetToken;
+      admin.resetPasswordToken = hashedResetToken;
       admin.resetPasswordExpires = new Date(Date.now() + 3600000); // 1 hour
       await admin.save();
+    } else {
+      admin.resetPasswordToken = hashedResetToken;
+      admin.resetPasswordExpires = new Date(Date.now() + 3600000).toISOString();
     }
 
-    res.status(200).json({
+    const payload = {
       success: true,
-      message: 'Password reset link generated successfully.',
-      demoResetToken: resetToken, // Provided for testing environments
-    });
+      message: 'If an administrator account exists with this email, a password reset link has been generated.',
+    };
+    if (process.env.NODE_ENV !== 'production') {
+      payload.demoResetToken = resetToken;
+    }
+    res.status(200).json(payload);
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Forgot password request failed: ' + err.message });
+    res.status(500).json({ success: false, message: 'Forgot password request failed.' });
   }
 };
 
@@ -199,17 +191,28 @@ const adminForgotPassword = async (req, res) => {
 const adminResetPassword = async (req, res) => {
   try {
     const { email, token, newPassword } = req.body;
-    if (!email || !newPassword || newPassword.length < 6) {
-      return res.status(400).json({ success: false, message: 'New password must be at least 6 characters.' });
+    if (!email || !token || !newPassword || newPassword.length < 8) {
+      return res.status(400).json({
+        success: false,
+        message: 'Email, valid reset token, and a new password (min 8 characters) are required.',
+      });
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    let admin = isDbReady()
+    const admin = isDbReady()
       ? await AdminUser.findOne({ email: cleanEmail })
       : fallbackStore.getAdminByEmail(cleanEmail);
 
-    if (!admin) {
-      return res.status(404).json({ success: false, message: 'Admin account not found.' });
+    if (!admin || !admin.resetPasswordToken || !admin.resetPasswordExpires) {
+      return res.status(400).json({ success: false, message: 'Invalid or expired reset token.' });
+    }
+
+    if (new Date() > new Date(admin.resetPasswordExpires)) {
+      return res.status(400).json({ success: false, message: 'Reset token has expired. Please request a new one.' });
+    }
+
+    if (!verifyHashedValue(token.trim(), admin.resetPasswordToken)) {
+      return res.status(400).json({ success: false, message: 'Invalid or expired reset token.' });
     }
 
     const salt = await bcrypt.genSalt(10);
@@ -222,11 +225,16 @@ const adminResetPassword = async (req, res) => {
       await admin.save();
     } else {
       admin.password = hashedPassword;
+      admin.resetPasswordToken = undefined;
+      admin.resetPasswordExpires = undefined;
     }
 
-    res.status(200).json({ success: true, message: 'Administrator password reset successfully. Please log in with your new credentials.' });
+    res.status(200).json({
+      success: true,
+      message: 'Administrator password reset successfully. Please log in with your new credentials.',
+    });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Failed to reset password: ' + err.message });
+    res.status(500).json({ success: false, message: 'Failed to reset password.' });
   }
 };
 
@@ -425,7 +433,7 @@ const getActiveUsers = async (req, res) => {
     }
 
     if (search && search.trim()) {
-      const rgx = new RegExp(search.trim(), 'i');
+      const rgx = new RegExp(escapeRegex(search.trim()), 'i');
       query.$or = [
         { name: rgx },
         { phoneNumber: rgx },
@@ -491,7 +499,7 @@ const getAllUsers = async (req, res) => {
     }
 
     if (search && search.trim()) {
-      const rgx = new RegExp(search.trim(), 'i');
+      const rgx = new RegExp(escapeRegex(search.trim()), 'i');
       query.$or = [
         { name: rgx },
         { phoneNumber: rgx },

@@ -32,6 +32,7 @@ export const LoansPage = () => {
     netPosition: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
   const [filterType, setFilterType] = useState('all'); // 'all' | 'lent' | 'borrowed'
 
   // Add Loan Modal state
@@ -55,6 +56,7 @@ export const LoansPage = () => {
   const fetchLoans = async () => {
     try {
       setLoading(true);
+      setFetchError('');
       const res = await api.getLoans();
       if (res && res.success) {
         setLoans(res.loans || []);
@@ -64,6 +66,7 @@ export const LoansPage = () => {
       }
     } catch (err) {
       console.error('Error fetching loans:', err);
+      setFetchError(err.message || 'Unable to load loan records.');
     } finally {
       setLoading(false);
     }
@@ -162,7 +165,7 @@ export const LoansPage = () => {
       await api.deleteLoan(loanId);
       fetchLoans();
     } catch (err) {
-      alert(err.message || 'Failed to delete loan record.');
+      setFetchError(err.message || 'Failed to delete loan record.');
     }
   };
 
@@ -260,6 +263,13 @@ export const LoansPage = () => {
           </div>
         </div>
       </div>
+
+      {fetchError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between text-xs text-rose-700">
+          <span className="flex items-center gap-2 font-semibold"><AlertCircle className="w-4 h-4 shrink-0" /> {fetchError}</span>
+          <button onClick={fetchLoans} className="px-3 py-1 rounded-lg bg-white border border-rose-200 font-bold">Retry</button>
+        </div>
+      )}
 
       {/* 3. Filter Tabs */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

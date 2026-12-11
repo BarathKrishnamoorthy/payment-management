@@ -29,7 +29,9 @@ export const PlanningPage = () => {
   const [memberComparison, setMemberComparison] = useState([]);
   const [categoryAnalysis, setCategoryAnalysis] = useState([]);
   const [savingsGoals, setSavingsGoals] = useState([]);
+  const [accounts, setAccounts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
 
   // Family Scope (Head of Family)
   const [scope, setScope] = useState('personal');
@@ -45,8 +47,9 @@ export const PlanningPage = () => {
   const [budgetPeriod, setBudgetPeriod] = useState('monthly');
   const [savingBudget, setSavingBudget] = useState(false);
 
-  // New Goal Modal
+  // New / Edit Goal Modal
   const [showGoalModal, setShowGoalModal] = useState(false);
+  const [editingGoal, setEditingGoal] = useState(null);
   const [goalName, setGoalName] = useState('');
   const [targetAmount, setTargetAmount] = useState('');
   const [initialDeposit, setInitialDeposit] = useState('');
@@ -58,6 +61,7 @@ export const PlanningPage = () => {
   // Deposit Contribution Modal
   const [selectedGoal, setSelectedGoal] = useState(null);
   const [depositAmount, setDepositAmount] = useState('');
+  const [depositAccountId, setDepositAccountId] = useState('');
   const [depositNotes, setDepositNotes] = useState('');
   const [depositing, setDepositing] = useState(false);
 
@@ -95,6 +99,7 @@ export const PlanningPage = () => {
   const fetchData = async () => {
     try {
       setLoading(true);
+      setFetchError('');
       const bgtParams = {};
       if (scope === 'family' && familyContext?.isHead) {
         bgtParams.scope = 'family';
@@ -102,9 +107,10 @@ export const PlanningPage = () => {
         if (memberFilter && memberFilter !== 'all') bgtParams.memberId = memberFilter;
       }
 
-      const [bgtRes, savRes] = await Promise.all([
+      const [bgtRes, savRes, accRes] = await Promise.all([
         api.getBudgets(bgtParams),
         api.getSavingsGoals(),
+        api.getAccounts().catch(() => null),
       ]);
 
       if (bgtRes && bgtRes.success) {
@@ -114,8 +120,10 @@ export const PlanningPage = () => {
         setCategoryAnalysis(bgtRes.categoryAnalysis || []);
       }
       if (savRes && savRes.success) setSavingsGoals(savRes.savingsGoals || []);
+      if (accRes && accRes.success) setAccounts(accRes.accounts || []);
     } catch (err) {
       console.error('Error fetching planning data:', err);
+      setFetchError(err.message || 'Unable to load budgets and savings goals.');
     } finally {
       setLoading(false);
     }
@@ -190,6 +198,38 @@ export const PlanningPage = () => {
     }
   };
 
+  const handleOpenAddGoal = () => {
+    setEditingGoal(null);
+    setGoalName('');
+    setTargetAmount('');
+    setInitialDeposit('');
+    setGoalCategory('Emergency Fund');
+    setTargetDate('');
+    setGoalNotes('');
+    setShowGoalModal(true);
+  };
+
+  const handleOpenEditGoal = (g) => {
+    setEditingGoal(g);
+    setGoalName(g.goalName || '');
+    setTargetAmount(String(g.targetAmount || ''));
+    setInitialDeposit(String(g.currentAmount || 0));
+    setGoalCategory(g.category || 'Emergency Fund');
+    setTargetDate(g.targetDate ? new Date(g.targetDate).toISOString().split('T')[0] : '');
+    setGoalNotes(g.notes || '');
+    setShowGoalModal(true);
+  };
+
+  const handleDeleteGoal = async (g) => {
+    if (!window.confirm(`Delete savings goal "${g.goalName}"?`)) return;
+    try {
+      await api.deleteSavingsGoal(g._id);
+      fetchData();
+    } catch (err) {
+      setFetchError(err.message || 'Failed to delete savings goal.');
+    }
+  };
+
   const handleCreateGoal = async (e) => {
     e.preventDefault();
     const tgt = Number(targetAmount);
@@ -197,23 +237,35 @@ export const PlanningPage = () => {
 
     try {
       setSavingGoal(true);
-      await api.createSavingsGoal({
-        goalName: goalName.trim(),
-        targetAmount: tgt,
-        initialDeposit: Number(initialDeposit) || 0,
-        category: goalCategory,
-        targetDate: targetDate || undefined,
-        notes: goalNotes.trim(),
-      });
+      if (editingGoal) {
+        await api.updateSavingsGoal(editingGoal._id, {
+          goalName: goalName.trim(),
+          targetAmount: tgt,
+          category: goalCategory,
+          targetDate: targetDate || null,
+          notes: goalNotes.trim(),
+        });
+      } else {
+        await api.createSavingsGoal({
+          goalName: goalName.trim(),
+          targetAmount: tgt,
+          initialDeposit: Number(initialDeposit) || 0,
+          category: goalCategory,
+          targetDate: targetDate || undefined,
+          notes: goalNotes.trim(),
+        });
+      }
       setShowGoalModal(false);
+      setEditingGoal(null);
       setGoalName('');
       setTargetAmount('');
       setInitialDeposit('');
+      setTargetDate('');
       setGoalNotes('');
       fetchData();
       try { confetti({ particleCount: 60, spread: 70, origin: { y: 0.6 } }); } catch (e) {}
     } catch (err) {
-      alert(err.message || 'Failed to create savings goal.');
+      setFetchError(err.message || 'Failed to save savings goal.');
     } finally {
       setSavingGoal(false);
     }
@@ -228,15 +280,17 @@ export const PlanningPage = () => {
       setDepositing(true);
       await api.addGoalContribution(selectedGoal._id, {
         amount: amt,
+        accountId: depositAccountId || undefined,
         notes: depositNotes.trim(),
       });
       setSelectedGoal(null);
       setDepositAmount('');
+      setDepositAccountId('');
       setDepositNotes('');
       fetchData();
       try { confetti({ particleCount: 70, spread: 80, origin: { y: 0.6 } }); } catch (e) {}
     } catch (err) {
-      alert(err.message || 'Failed to record deposit.');
+      setFetchError(err.message || 'Failed to record deposit.');
     } finally {
       setDepositing(false);
     }
@@ -269,7 +323,7 @@ export const PlanningPage = () => {
             </button>
           ) : (
             <button
-              onClick={() => setShowGoalModal(true)}
+              onClick={handleOpenAddGoal}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs transition-all shadow-purple-md"
             >
               <Plus className="w-4 h-4" />
@@ -306,8 +360,21 @@ export const PlanningPage = () => {
         </button>
       </div>
 
+      {fetchError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-2 text-xs text-rose-700">
+          <span className="flex items-center gap-2 font-semibold"><AlertCircle className="w-4 h-4 shrink-0" /> {fetchError}</span>
+          <button onClick={fetchData} className="px-3 py-1 rounded-lg bg-white border border-rose-200 font-bold">Retry</button>
+        </div>
+      )}
+
+      {loading && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 animate-pulse">
+          {[1, 2, 3].map((k) => <div key={k} className="h-36 rounded-3xl bg-purple-100/60" />)}
+        </div>
+      )}
+
       {/* TAB 1: CATEGORY BUDGETS */}
-      {activeTab === 'budgets' && (
+      {!loading && activeTab === 'budgets' && (
         <div className="space-y-4">
           {/* Head of Family Budget Scope Switcher */}
           {familyContext?.isHead && (
@@ -470,6 +537,10 @@ export const PlanningPage = () => {
                             <AlertTriangle className="w-3 h-3" />
                             80% Alert
                           </span>
+                        ) : b.percentage >= 50 ? (
+                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
+                            50% Reached
+                          </span>
                         ) : (
                           <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                             On Track
@@ -507,6 +578,12 @@ export const PlanningPage = () => {
                     <div>
                       <span>Remaining: ₹{b.remaining.toLocaleString('en-IN')}</span>
                       <span className="font-bold text-slate-800 ml-2">({b.percentage}%)</span>
+                      {typeof b.previousSpent === 'number' && (
+                        <p className="text-[10px] text-slate-400 mt-0.5">
+                          Prev {b.period}: ₹{b.previousSpent.toLocaleString('en-IN')}
+                          {b.deltaPct !== null && b.deltaPct !== undefined && ` (${b.deltaPct >= 0 ? '+' : ''}${b.deltaPct}%)`}
+                        </p>
+                      )}
                     </div>
                     {!b.isReadOnly && (
                       <div className="flex items-center gap-1">
@@ -535,7 +612,7 @@ export const PlanningPage = () => {
       )}
 
       {/* TAB 2: SAVINGS GOALS */}
-      {activeTab === 'savings' && (
+      {!loading && activeTab === 'savings' && (
         <div className="space-y-4">
           {savingsGoals.length === 0 ? (
             <div className="bg-white rounded-3xl border border-purple-100 p-12 text-center shadow-2xs">
@@ -545,7 +622,7 @@ export const PlanningPage = () => {
                 Build an emergency fund, save for a new car, wedding, or home deposit with milestone tracking.
               </p>
               <button
-                onClick={() => setShowGoalModal(true)}
+                onClick={handleOpenAddGoal}
                 className="px-5 py-2.5 rounded-2xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs shadow-purple-sm"
               >
                 Create Your First Goal
@@ -597,16 +674,32 @@ export const PlanningPage = () => {
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
                     <span className="text-[11px] text-slate-400">
                       Remaining: ₹{g.remainingAmount.toLocaleString('en-IN')}
                     </span>
-                    <button
-                      onClick={() => setSelectedGoal(g)}
-                      className="px-3 py-1.5 rounded-xl bg-purple-100 text-brand-700 hover:bg-brand-600 hover:text-white font-bold text-xs transition-colors"
-                    >
-                      + Add Funds
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => handleOpenEditGoal(g)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-brand-700 hover:bg-purple-50"
+                        title="Edit Goal"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => handleDeleteGoal(g)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                        title="Delete Goal"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setSelectedGoal(g)}
+                        className="px-3 py-1.5 rounded-xl bg-purple-100 text-brand-700 hover:bg-brand-600 hover:text-white font-bold text-xs transition-colors"
+                      >
+                        + Add Funds
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -719,7 +812,7 @@ export const PlanningPage = () => {
                   <PiggyBank className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">Create Savings Goal</h3>
+                  <h3 className="text-base font-bold text-slate-900">{editingGoal ? 'Edit Savings Goal' : 'Create Savings Goal'}</h3>
                   <p className="text-xs text-slate-500">Track milestones for future goals</p>
                 </div>
               </div>
@@ -754,6 +847,7 @@ export const PlanningPage = () => {
                   />
                 </div>
 
+                {!editingGoal && (
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Initial Deposit (₹)</label>
                   <input
@@ -765,6 +859,7 @@ export const PlanningPage = () => {
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500 text-xs text-slate-800"
                   />
                 </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -797,6 +892,17 @@ export const PlanningPage = () => {
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Goal Notes (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Monthly SIP allocation for bike purchase"
+                  value={goalNotes}
+                  onChange={(e) => setGoalNotes(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500 text-xs text-slate-800"
+                />
+              </div>
+
               <div className="flex items-center justify-end gap-2.5 pt-3">
                 <button
                   type="button"
@@ -810,7 +916,7 @@ export const PlanningPage = () => {
                   disabled={savingGoal}
                   className="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs shadow-purple-sm disabled:opacity-50"
                 >
-                  {savingGoal ? 'Saving...' : 'Create Goal'}
+                  {savingGoal ? 'Saving...' : editingGoal ? 'Update Goal' : 'Create Goal'}
                 </button>
               </div>
             </form>
@@ -842,6 +948,24 @@ export const PlanningPage = () => {
                   autoFocus
                 />
               </div>
+
+              {accounts.length > 0 && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Transfer From Account (Optional)</label>
+                  <select
+                    value={depositAccountId}
+                    onChange={(e) => setDepositAccountId(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500 text-xs text-slate-800 bg-white"
+                  >
+                    <option value="">Track contribution only (no account deduction)</option>
+                    {accounts.map((acc) => (
+                      <option key={acc._id} value={acc._id}>
+                        {acc.name} ({acc.type}) — ₹{Number(acc.currentBalance || 0).toLocaleString('en-IN')}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Notes (Optional)</label>

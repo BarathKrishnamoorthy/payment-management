@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const RecurringPayment = require('../models/RecurringPayment');
 const Transaction = require('../models/Transaction');
+const Account = require('../models/Account');
 const fallbackStore = require('../utils/fallbackStore');
 const {
   resolveFamilyContext,
@@ -8,7 +9,12 @@ const {
   getFamilyMemberMaps,
   buildFamilyRecordScopeQuery,
 } = require('../utils/familyAuth');
-const { computeNextDueDate, evaluateBudgetSmsAlerts } = require('../services/notificationService');
+const {
+  computeNextDueDate,
+  evaluateBudgetSmsAlerts,
+  getDatePartsInTimezone,
+} = require('../services/notificationService');
+const { toPaise, fromPaise } = require('../utils/money');
 
 const isDbReady = () => mongoose.connection.readyState === 1;
 
@@ -16,17 +22,21 @@ const VALID_PAYMENT_TYPES = [
   'EMI',
   'Bank Loan',
   'Personal Loan',
+  'Education Loan',
   'Subscription',
+  'OTT Subscriptions',
   'Gold Loan',
   'Home Loan',
   'Car Loan',
   'Insurance',
   'Rent',
   'Electricity',
+  'Internet',
+  'Mobile Recharge',
   'Other',
 ];
 
-const VALID_RECURRENCES = ['Daily', 'Weekly', 'Monthly', 'Quarterly', 'Yearly'];
+const VALID_RECURRENCES = ['Daily', 'Weekly', 'Monthly', 'Quarterly', 'Half-Yearly', 'Yearly', 'Custom'];
 
 const parseFlexibleDate = (rawDate) => {
   if (!rawDate) return null;
@@ -41,6 +51,22 @@ const parseFlexibleDate = (rawDate) => {
   return new Date(rawDate);
 };
 
+// Apply any single-occurrence override matching current nextDueDate
+const resolveOccurrenceView = (itemObj, tz) => {
+  const dueParts = getDatePartsInTimezone(itemObj.nextDueDate || itemObj.dueDate, tz);
+  const override = Array.isArray(itemObj.occurrenceOverrides)
+    ? itemObj.occurrenceOverrides.find((ov) => ov.originalDateKey === dueParts.ymd && !ov.skip)
+    : null;
+  if (!override) return itemObj;
+  return {
+    ...itemObj,
+    title: override.title || itemObj.title,
+    amount: override.amount !== undefined && override.amount > 0 ? override.amount : itemObj.amount,
+    nextDueDate: override.dueDate || itemObj.nextDueDate,
+    hasOccurrenceOverride: true,
+  };
+};
+
 // CREATE Recurring Payment (Owner only)
 const createRecurringPayment = async (req, res) => {
   try {
@@ -51,6 +77,9 @@ const createRecurringPayment = async (req, res) => {
       startDate,
       endDate,
       recurrenceType,
+      customIntervalDays,
+      reminderDaysBefore,
+      overdueReminderEnabled,
       amount,
       reason,
       autoCreateDebit,
@@ -83,7 +112,8 @@ const createRecurringPayment = async (req, res) => {
       });
     }
 
-    if (!amount || isNaN(amount) || Number(amount) <= 0) {
+    const numericAmount = fromPaise(toPaise(amount));
+    if (!numericAmount || Number.isNaN(numericAmount) || numericAmount <= 0) {
       return res.status(400).json({ success: false, message: 'Amount must be greater than zero.' });
     }
 
@@ -92,7 +122,7 @@ const createRecurringPayment = async (req, res) => {
     }
 
     const initialDue = parseFlexibleDate(dueDate);
-    if (!initialDue || isNaN(initialDue.getTime())) {
+    if (!initialDue || Number.isNaN(initialDue.getTime())) {
       return res.status(400).json({ success: false, message: 'Invalid due date.' });
     }
 
@@ -106,12 +136,16 @@ const createRecurringPayment = async (req, res) => {
         familyId,
         title: title.trim(),
         paymentType,
-        startDate: parsedStart && !isNaN(parsedStart.getTime()) ? parsedStart : new Date(),
-        endDate: parsedEnd && !isNaN(parsedEnd.getTime()) ? parsedEnd : null,
+        startDate: parsedStart && !Number.isNaN(parsedStart.getTime()) ? parsedStart : new Date(),
+        endDate: parsedEnd && !Number.isNaN(parsedEnd.getTime()) ? parsedEnd : null,
         dueDate: initialDue,
         nextDueDate: initialDue,
         recurrenceType,
-        amount: Number(amount),
+        customIntervalDays: recurrenceType === 'Custom' ? Math.max(1, Number(customIntervalDays) || 30) : 30,
+        reminderDaysBefore: reminderDaysBefore !== undefined ? Math.min(30, Math.max(0, Number(reminderDaysBefore))) : 3,
+        overdueReminderEnabled: overdueReminderEnabled !== undefined ? Boolean(overdueReminderEnabled) : true,
+        amount: numericAmount,
+        amountPaise: toPaise(numericAmount),
         reason: reason ? reason.trim() : '',
         autoCreateDebit: autoCreateDebit !== undefined ? Boolean(autoCreateDebit) : true,
         status: 'Active',
@@ -124,7 +158,7 @@ const createRecurringPayment = async (req, res) => {
         dueDate: initialDue.toISOString(),
         nextDueDate: initialDue.toISOString(),
         recurrenceType,
-        amount: Number(amount),
+        amount: numericAmount,
         reason: reason || '',
         autoCreateDebit: autoCreateDebit !== undefined ? Boolean(autoCreateDebit) : true,
         status: 'Active',
@@ -145,7 +179,7 @@ const createRecurringPayment = async (req, res) => {
       dueDate: initialDue.toISOString(),
       nextDueDate: initialDue.toISOString(),
       recurrenceType,
-      amount: Number(amount),
+      amount: numericAmount,
       reason: reason || '',
       autoCreateDebit: Boolean(autoCreateDebit),
       status: 'Active',
@@ -166,6 +200,8 @@ const createRecurringPayment = async (req, res) => {
 const getRecurringPayments = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
+    const tz = req.user?.smsPreferences?.timezone || process.env.APP_TIMEZONE || 'Asia/Kolkata';
+    const todayParts = getDatePartsInTimezone(new Date(), tz);
 
     if (isDbReady()) {
       const { status, paymentType, scope = 'personal', familyId, memberId, dueFilter = 'all' } = req.query;
@@ -206,7 +242,7 @@ const getRecurringPayments = async (req, res) => {
       }
 
       const conditions = [baseQuery];
-      if (status && ['Active', 'Paused', 'Completed'].includes(status)) {
+      if (status && status !== 'All' && ['Active', 'Paused', 'Completed', 'Cancelled'].includes(status)) {
         conditions.push({ status });
       }
       if (paymentType && paymentType !== 'All') {
@@ -216,23 +252,20 @@ const getRecurringPayments = async (req, res) => {
       const query = conditions.length === 1 ? conditions[0] : { $and: conditions };
       const recurringList = await RecurringPayment.find(query).sort({ nextDueDate: 1 });
 
-      const now = new Date();
-      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-
       let enriched = recurringList.map((item) => {
-        const itemDue = new Date(item.nextDueDate);
-        const itemDay = new Date(itemDue.getFullYear(), itemDue.getMonth(), itemDue.getDate());
-        const diffDays = Math.round((itemDay.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+        const resolvedObj = resolveOccurrenceView(item.toObject(), tz);
+        const dueParts = getDatePartsInTimezone(resolvedObj.nextDueDate || resolvedObj.dueDate, tz);
+        const diffDays = Math.round((dueParts.utcMidnightMs - todayParts.utcMidnightMs) / 86400000);
         const isOwner = String(item.user) === String(userId);
         const mem = isFamilyScope ? memberByUserId.get(String(item.user)) : null;
 
         return {
-          ...item.toObject(),
+          ...resolvedObj,
           diffDays,
           isOverdue: diffDays < 0 && item.status === 'Active',
           isDueToday: diffDays === 0 && item.status === 'Active',
           isDueSoon: diffDays > 0 && diffDays <= 7 && item.status === 'Active',
-          memberName: mem ? mem.fullName : (isOwner ? (req.user.name || 'You') : 'Family Member'),
+          memberName: mem ? mem.fullName : isOwner ? req.user.name || 'You' : 'Family Member',
           memberRole: mem ? mem.role : undefined,
           isOwner,
           isReadOnly: !isOwner,
@@ -243,6 +276,10 @@ const getRecurringPayments = async (req, res) => {
         enriched = enriched.filter((r) => r.status === 'Active' && r.diffDays >= 0 && r.diffDays <= 7);
       } else if (dueFilter === 'overdue') {
         enriched = enriched.filter((r) => r.status === 'Active' && r.diffDays < 0);
+      } else if (dueFilter === 'completed') {
+        enriched = enriched.filter((r) => r.status === 'Completed');
+      } else if (dueFilter === 'paused') {
+        enriched = enriched.filter((r) => r.status === 'Paused');
       }
 
       return res.status(200).json({
@@ -255,19 +292,15 @@ const getRecurringPayments = async (req, res) => {
 
     // In-memory fallback
     const list = fallbackStore.getRecurring(userId);
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-
     const enriched = list.map((item) => {
-      const itemDue = new Date(item.dueDate || item.nextDueDate);
-      const itemDay = new Date(itemDue.getFullYear(), itemDue.getMonth(), itemDue.getDate());
-      const diffDays = Math.round((itemDay.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+      const dueParts = getDatePartsInTimezone(item.nextDueDate || item.dueDate, tz);
+      const diffDays = Math.round((dueParts.utcMidnightMs - todayParts.utcMidnightMs) / 86400000);
       return {
         ...item,
         diffDays,
-        isOverdue: diffDays < 0,
-        isDueToday: diffDays === 0,
-        isDueSoon: diffDays > 0 && diffDays <= 7,
+        isOverdue: diffDays < 0 && item.status === 'Active',
+        isDueToday: diffDays === 0 && item.status === 'Active',
+        isDueSoon: diffDays > 0 && diffDays <= 7 && item.status === 'Active',
       };
     });
 
@@ -283,7 +316,7 @@ const getRecurringPayments = async (req, res) => {
   }
 };
 
-// GET Recurring Payment by ID (Owner or Head of Family read-only)
+// GET Recurring Payment by ID
 const getRecurringById = async (req, res) => {
   try {
     if (isDbReady()) {
@@ -333,11 +366,12 @@ const getRecurringById = async (req, res) => {
   }
 };
 
-// UPDATE Recurring Payment (OWNER ONLY)
+// UPDATE Recurring Payment (Supports single-occurrence vs future-occurrences editScope)
 const updateRecurringPayment = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
     const id = req.params.id;
+    const tz = req.user?.smsPreferences?.timezone || process.env.APP_TIMEZONE || 'Asia/Kolkata';
 
     if (isDbReady()) {
       if (mongoose.Types.ObjectId.isValid(id)) {
@@ -353,31 +387,81 @@ const updateRecurringPayment = async (req, res) => {
           });
         }
 
-        const { title, paymentType, dueDate, startDate, endDate, recurrenceType, amount, reason, status, autoCreateDebit } = req.body;
+        const {
+          title,
+          paymentType,
+          dueDate,
+          startDate,
+          endDate,
+          recurrenceType,
+          customIntervalDays,
+          reminderDaysBefore,
+          overdueReminderEnabled,
+          amount,
+          reason,
+          status,
+          autoCreateDebit,
+          editScope = 'future',
+        } = req.body;
+
+        // Single-occurrence override mode: leaves base future schedule intact
+        if (editScope === 'single') {
+          const origKey = getDatePartsInTimezone(recurring.nextDueDate || recurring.dueDate, tz).ymd;
+          const existingIdx = recurring.occurrenceOverrides.findIndex((o) => o.originalDateKey === origKey);
+          const parsedDue = dueDate ? parseFlexibleDate(dueDate) : null;
+          const overrideDoc = {
+            originalDateKey: origKey,
+            title: title ? title.trim() : recurring.title,
+            amount: amount !== undefined && Number(amount) > 0 ? fromPaise(toPaise(amount)) : recurring.amount,
+            dueDate: parsedDue && !Number.isNaN(parsedDue.getTime()) ? parsedDue : recurring.nextDueDate,
+            skip: false,
+          };
+          if (existingIdx >= 0) {
+            recurring.occurrenceOverrides[existingIdx] = overrideDoc;
+          } else {
+            recurring.occurrenceOverrides.push(overrideDoc);
+          }
+          await recurring.save();
+          return res.status(200).json({
+            success: true,
+            message: 'Updated this upcoming occurrence only (future schedule preserved).',
+            recurring: { ...resolveOccurrenceView(recurring.toObject(), tz), isOwner: true, isReadOnly: false },
+          });
+        }
 
         if (title) recurring.title = title.trim();
         if (paymentType && VALID_PAYMENT_TYPES.includes(paymentType)) recurring.paymentType = paymentType;
         if (recurrenceType && VALID_RECURRENCES.includes(recurrenceType)) recurring.recurrenceType = recurrenceType;
-        if (amount !== undefined && !isNaN(amount)) recurring.amount = Number(amount);
+        if (customIntervalDays !== undefined) recurring.customIntervalDays = Math.max(1, Number(customIntervalDays) || 30);
+        if (reminderDaysBefore !== undefined) recurring.reminderDaysBefore = Math.min(30, Math.max(0, Number(reminderDaysBefore)));
+        if (overdueReminderEnabled !== undefined) recurring.overdueReminderEnabled = Boolean(overdueReminderEnabled);
+        if (amount !== undefined && !Number.isNaN(Number(amount))) {
+          const parsedAmt = fromPaise(toPaise(amount));
+          if (parsedAmt <= 0) {
+            return res.status(400).json({ success: false, message: 'Amount must be greater than zero.' });
+          }
+          recurring.amount = parsedAmt;
+          recurring.amountPaise = toPaise(parsedAmt);
+        }
         if (reason !== undefined) recurring.reason = reason.trim();
         if (status && ['Active', 'Paused', 'Completed', 'Cancelled'].includes(status)) recurring.status = status;
         if (autoCreateDebit !== undefined) recurring.autoCreateDebit = Boolean(autoCreateDebit);
         if (startDate) {
           const ps = parseFlexibleDate(startDate);
-          if (ps && !isNaN(ps.getTime())) recurring.startDate = ps;
+          if (ps && !Number.isNaN(ps.getTime())) recurring.startDate = ps;
         }
         if (endDate !== undefined) {
           if (!endDate) {
             recurring.endDate = null;
           } else {
             const pe = parseFlexibleDate(endDate);
-            if (pe && !isNaN(pe.getTime())) recurring.endDate = pe;
+            if (pe && !Number.isNaN(pe.getTime())) recurring.endDate = pe;
           }
         }
 
         if (dueDate) {
           const parsedDue = parseFlexibleDate(dueDate);
-          if (parsedDue && !isNaN(parsedDue.getTime())) {
+          if (parsedDue && !Number.isNaN(parsedDue.getTime())) {
             recurring.dueDate = parsedDue;
             recurring.nextDueDate = parsedDue;
           }
@@ -407,6 +491,36 @@ const updateRecurringPayment = async (req, res) => {
   } catch (err) {
     console.error('[Recurring] Update error:', err);
     res.status(500).json({ success: false, message: 'Failed to update recurring payment.' });
+  }
+};
+
+// PATCH /api/recurring/:id/status — Pause / Resume / Complete
+const updateRecurringStatus = async (req, res) => {
+  try {
+    const { status } = req.body;
+    if (!status || !['Active', 'Paused', 'Completed', 'Cancelled'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid recurring status.' });
+    }
+    if (!isDbReady() || !mongoose.isValidObjectId(req.params.id)) {
+      const updated = fallbackStore.updateRecurring(req.params.id, req.user?._id, { status });
+      return res.status(200).json({ success: true, recurring: updated });
+    }
+
+    const recurring = await RecurringPayment.findById(req.params.id);
+    if (!recurring) return res.status(404).json({ success: false, message: 'Recurring payment not found.' });
+    if (String(recurring.user) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Only owner can pause or resume.' });
+    }
+
+    recurring.status = status;
+    await recurring.save();
+    return res.status(200).json({
+      success: true,
+      message: `Recurring payment marked as ${status}.`,
+      recurring: { ...recurring.toObject(), isOwner: true, isReadOnly: false },
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to update status.' });
   }
 };
 
@@ -452,10 +566,11 @@ const deleteRecurringPayment = async (req, res) => {
   }
 };
 
-// MARK AS PAID (OWNER ONLY, with duplicate transaction guard & endDate completion)
+// MARK AS PAID (OWNER ONLY, rejects paused/cancelled/completed, duplicate guard, single-occurrence override clear)
 const markAsPaid = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
+    const tz = req.user?.smsPreferences?.timezone || process.env.APP_TIMEZONE || 'Asia/Kolkata';
 
     if (isDbReady()) {
       if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
@@ -473,19 +588,29 @@ const markAsPaid = async (req, res) => {
         });
       }
 
+      if (recurring.status !== 'Active') {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot mark a ${recurring.status.toLowerCase()} recurring payment as paid. Resume it first.`,
+        });
+      }
+
+      const resolved = resolveOccurrenceView(recurring.toObject(), tz);
       const paidDate = req.body.paidDate ? new Date(req.body.paidDate) : new Date();
-      const paidAmount = req.body.amount ? Number(req.body.amount) : recurring.amount;
+      const rawPaidAmt = req.body.paidAmount !== undefined ? req.body.paidAmount : req.body.amount;
+      const paidAmount = rawPaidAmt !== undefined ? fromPaise(toPaise(rawPaidAmt)) : fromPaise(toPaise(resolved.amount));
       const note = req.body.note || `Paid on ${paidDate.toLocaleDateString()}`;
+      const accountId = req.body.accountId && mongoose.isValidObjectId(req.body.accountId) ? req.body.accountId : null;
 
       let createdTxn = null;
 
       if (recurring.autoCreateDebit) {
-        // Duplicate transaction guard within same 15-second window for same recurring payment
+        // Duplicate guard: same recurring payment + same due cycle date OR within 15s window
         const recentWindow = new Date(Date.now() - 15000);
         const existingDup = await Transaction.findOne({
           user: req.user._id,
           recurringPaymentId: recurring._id,
-          amount: paidAmount,
+          amountPaise: toPaise(paidAmount),
           createdAt: { $gte: recentWindow },
         });
 
@@ -493,26 +618,46 @@ const markAsPaid = async (req, res) => {
           createdTxn = await Transaction.create({
             user: req.user._id,
             familyId: recurring.familyId || (await getActiveFamilyIdForUser(req.user)),
+            accountId,
             type: 'debit',
             amount: paidAmount,
+            amountPaise: toPaise(paidAmount),
             date: paidDate,
             category: recurring.paymentType,
-            title: recurring.title,
-            reason: `${recurring.title} (${recurring.paymentType} payment)`,
-            paymentMethod: 'Auto-Debit',
+            title: resolved.title || recurring.title,
+            reason: `${resolved.title || recurring.title} (${recurring.paymentType} payment)`,
+            paymentMethod: accountId ? 'Account' : 'Auto-Debit',
             referenceNumber: `REC-${Date.now().toString(36).toUpperCase()}`,
             source: 'recurring_payment',
             recurringPaymentId: recurring._id,
           });
+
+          if (accountId) {
+            const acc = await Account.findOne({ _id: accountId, user: req.user._id, status: 'active' });
+            if (acc) {
+              const nextPaise = toPaise(acc.currentBalance || 0) - toPaise(paidAmount);
+              acc.currentBalance = fromPaise(nextPaise);
+              acc.currentBalancePaise = nextPaise;
+              await acc.save();
+            }
+          }
         } else {
           createdTxn = existingDup;
         }
       }
 
-      const updatedNextDue = computeNextDueDate(recurring.nextDueDate, recurring.recurrenceType);
+      const origKey = getDatePartsInTimezone(recurring.nextDueDate || recurring.dueDate, tz).ymd;
+      const updatedNextDue = computeNextDueDate(
+        recurring.nextDueDate,
+        recurring.recurrenceType,
+        recurring.customIntervalDays
+      );
 
       recurring.lastPaidDate = paidDate;
       recurring.nextDueDate = updatedNextDue;
+      recurring.occurrenceOverrides = (recurring.occurrenceOverrides || []).filter(
+        (ov) => ov.originalDateKey !== origKey
+      );
       if (recurring.endDate && updatedNextDue > new Date(recurring.endDate)) {
         recurring.status = 'Completed';
       }
@@ -564,6 +709,7 @@ module.exports = {
   getRecurringPayments,
   getRecurringById,
   updateRecurringPayment,
+  updateRecurringStatus,
   deleteRecurringPayment,
   markAsPaid,
 };

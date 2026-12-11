@@ -27,9 +27,17 @@ const getNotifications = async (req, res) => {
 
     await expireStaleInvitations({ invitedUserId: userId });
 
-    const notifications = await Notification.find({ user: userId })
-      .sort({ createdAt: -1 })
-      .limit(30);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+    const skip = (page - 1) * limit;
+
+    const [notifications, total] = await Promise.all([
+      Notification.find({ user: userId })
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit),
+      Notification.countDocuments({ user: userId }),
+    ]);
 
     // Hydrate live invitation status onto family_invitation notifications
     const invIds = notifications
@@ -73,6 +81,12 @@ const getNotifications = async (req, res) => {
       success: true,
       unreadCount,
       notifications: hydratedNotifications,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
       isDbConnected: true,
     });
   } catch (err) {
@@ -182,7 +196,6 @@ const runAutomatedSmsCron = async (req, res) => {
         return res.status(401).json({ success: false, message: 'Unauthorized cron invocation.' });
       }
     } else if (process.env.NODE_ENV === 'production' && !isVercelCronHeader && req.headers['x-cron-key'] !== process.env.JWT_SECRET) {
-      // Allow Vercel internal cron invocations (`x-vercel-cron`) cleanly; block arbitrary public hits
       return res.status(401).json({ success: false, message: 'Unauthorized cron invocation.' });
     }
 
@@ -201,10 +214,45 @@ const runAutomatedSmsCron = async (req, res) => {
   }
 };
 
+const deleteNotification = async (req, res) => {
+  try {
+    const userId = req.user ? req.user._id : 'demo-user-id';
+    if (mongoose.connection.readyState !== 1 || !mongoose.isValidObjectId(req.params.id) || !mongoose.isValidObjectId(userId)) {
+      return res.status(200).json({ success: true, message: 'Notification deleted.' });
+    }
+
+    const deleted = await Notification.findOneAndDelete({ _id: req.params.id, user: userId });
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Notification not found.' });
+    }
+    res.status(200).json({ success: true, message: 'Notification deleted.' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to delete notification.' });
+  }
+};
+
+const clearNotifications = async (req, res) => {
+  try {
+    const userId = req.user ? req.user._id : 'demo-user-id';
+    const scope = req.query.scope === 'all' ? 'all' : 'read';
+    if (mongoose.connection.readyState !== 1 || !mongoose.isValidObjectId(userId)) {
+      return res.status(200).json({ success: true, message: 'Notifications cleared.' });
+    }
+
+    const filter = scope === 'all' ? { user: userId } : { user: userId, isRead: true };
+    const result = await Notification.deleteMany(filter);
+    res.status(200).json({ success: true, deletedCount: result.deletedCount || 0, message: 'Notifications cleared.' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to clear notifications.' });
+  }
+};
+
 module.exports = {
   getNotifications,
   markAsRead,
   markAllAsRead,
+  deleteNotification,
+  clearNotifications,
   registerPushToken,
   triggerCheckDuePayments,
   getSmsNotificationLogs,

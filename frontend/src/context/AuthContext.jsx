@@ -1,11 +1,15 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { api } from '../services/api';
+import { useTheme } from './ThemeContext';
+import { useLanguage } from './LanguageContext';
 
 const AuthContext = createContext(null);
 
 const checkCustomerOnboarded = () => true;
 
 export const AuthProvider = ({ children }) => {
+  const { setTheme } = useTheme();
+  const { setLanguage } = useLanguage();
   const [user, setUser] = useState(() => {
     try {
       const stored = localStorage.getItem('rb_user');
@@ -22,10 +26,17 @@ export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(() => localStorage.getItem('rb_token') || null);
   const [loading, setLoading] = useState(true);
 
+  const syncUserPreferences = (u) => {
+    if (!u) return;
+    if (u.themePreference) setTheme(u.themePreference, false);
+    if (u.language) setLanguage(u.language, false);
+  };
+
   // Initialize and verify session on load from backend
   useEffect(() => {
     const initAuth = async () => {
       const storedToken = localStorage.getItem('rb_token');
+      const storedRefresh = localStorage.getItem('rb_refresh_token');
       const storedUser = localStorage.getItem('rb_user');
 
       if (storedToken) {
@@ -43,13 +54,37 @@ export const AuthProvider = ({ children }) => {
 
             setUser(mergedUser);
             localStorage.setItem('rb_user', JSON.stringify(mergedUser));
+            syncUserPreferences(rawUser);
           } else if (!storedUser) {
-            // Only clear token if we have no stored user profile at all
             logout();
           }
         } catch (err) {
+          if (storedRefresh) {
+            try {
+              const refreshed = await api.refreshSession(storedRefresh);
+              if (refreshed?.success && refreshed?.token) {
+                localStorage.setItem('rb_token', refreshed.token);
+                if (refreshed.refreshToken) {
+                  localStorage.setItem('rb_refresh_token', refreshed.refreshToken);
+                }
+                setToken(refreshed.token);
+                const me = await api.getMe();
+                if (me?.success && me?.user) {
+                  const merged = { ...me.user, isOnboarded: checkCustomerOnboarded(me.user), tutorialStatus: me.user.tutorialStatus || {} };
+                  setUser(merged);
+                  localStorage.setItem('rb_user', JSON.stringify(merged));
+                  syncUserPreferences(me.user);
+                  setLoading(false);
+                  return;
+                }
+              }
+            } catch {
+              logout();
+              setLoading(false);
+              return;
+            }
+          }
           console.warn('[AuthContext] Session verification warning (maintaining local session):', err.message);
-          // Do NOT logout on transient network failure or API HTML response when we have a valid local session
           if (!storedUser) {
             logout();
           }
@@ -65,7 +100,7 @@ export const AuthProvider = ({ children }) => {
     return () => window.removeEventListener('rb_unauthorized', handleUnauthorized);
   }, []);
 
-  const login = (authToken, userData) => {
+  const login = (authToken, userData, refreshToken = null) => {
     setToken(authToken);
     const mergedUser = {
       ...userData,
@@ -75,14 +110,24 @@ export const AuthProvider = ({ children }) => {
 
     setUser(mergedUser);
     localStorage.setItem('rb_token', authToken);
+    if (refreshToken) {
+      localStorage.setItem('rb_refresh_token', refreshToken);
+    }
     localStorage.setItem('rb_user', JSON.stringify(mergedUser));
+    syncUserPreferences(userData);
   };
 
   const logout = () => {
+    const refreshToken = localStorage.getItem('rb_refresh_token');
+    if (localStorage.getItem('rb_token')) {
+      api.logoutSession(refreshToken).catch(() => {});
+    }
     setToken(null);
     setUser(null);
     localStorage.removeItem('rb_token');
+    localStorage.removeItem('rb_refresh_token');
     localStorage.removeItem('rb_user');
+    localStorage.removeItem('erm_offline_txn_queue');
   };
 
   const completeOnboarding = async (data) => {

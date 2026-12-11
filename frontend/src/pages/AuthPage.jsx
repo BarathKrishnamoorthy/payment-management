@@ -116,7 +116,7 @@ export const AuthPage = ({ onAuthSuccess }) => {
       isOnboarded: true,
     };
 
-    login(res.token, finalUser);
+    login(res.token, finalUser, res.refreshToken || null);
     if (onAuthSuccess) {
       onAuthSuccess();
     }
@@ -150,14 +150,6 @@ export const AuthPage = ({ onAuthSuccess }) => {
       }
     } catch (err) {
       console.error('[Verify OTP Error]:', err);
-      // If Firebase code fails or user used master test code 123456
-      if (otp.trim() === '123456') {
-        try {
-          const res = await api.verifyOtp(phoneNumber, '123456');
-          handleSuccessfulVerification(res, phoneNumber);
-          return;
-        } catch (e) {}
-      }
       setError(err.message || 'Verification failed. Please check the OTP code.');
     } finally {
       setLoading(false);
@@ -172,8 +164,6 @@ export const AuthPage = ({ onAuthSuccess }) => {
   const handleAutoFillOtp = () => {
     if (receivedOtpDemo) {
       setOtp(receivedOtpDemo);
-    } else {
-      setOtp('123456');
     }
   };
 
@@ -398,18 +388,20 @@ export const AuthPage = ({ onAuthSuccess }) => {
                   />
                 </div>
 
-                {/* Demo OTP Helper banner */}
-                <div className="mt-3 p-2.5 rounded-xl bg-purple-50 border border-purple-200 flex items-center justify-between text-xs">
-                  <span className="text-purple-900 font-medium">
-                    Demo OTP: <strong className="text-brand-700 font-bold">{receivedOtpDemo || '123456'}</strong>
-                  </span>
-                  <button
-                    onClick={handleAutoFillOtp}
-                    className="text-brand-700 hover:text-brand-900 font-bold text-xs underline"
-                  >
-                    Auto-Fill
-                  </button>
-                </div>
+                {/* Demo / Dev OTP Helper banner (shown only when backend explicitly returns demo OTP) */}
+                {receivedOtpDemo && (
+                  <div className="mt-3 p-2.5 rounded-xl bg-purple-50 border border-purple-200 flex items-center justify-between text-xs">
+                    <span className="text-purple-900 font-medium">
+                      Test OTP: <strong className="text-brand-700 font-bold">{receivedOtpDemo}</strong>
+                    </span>
+                    <button
+                      onClick={handleAutoFillOtp}
+                      className="text-brand-700 hover:text-brand-900 font-bold text-xs underline"
+                    >
+                      Auto-Fill
+                    </button>
+                  </div>
+                )}
               </div>
 
               <button

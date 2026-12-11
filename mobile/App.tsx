@@ -16,19 +16,58 @@ import {
   Image,
   KeyboardAvoidingView,
   Switch,
+  BackHandler,
+  Linking,
 } from 'react-native';
-import { Colors } from './src/theme/colors';
-import { MobileAPI, setAuthToken, setApiUrl, getApiUrl } from './src/services/api';
-import { DEFAULT_LIVE_API_URL, LOCAL_WIFI_API_URL } from './src/config/env';
+import { SafeAreaProvider, SafeAreaView as SafeAreaContainer } from 'react-native-safe-area-context';
+import NetInfo from '@react-native-community/netinfo';
+import { Colors, LightColors, DarkColors } from './src/theme/colors';
+import { MobileAPI, setAuthToken, setTokenCallbacks, setApiUrl, getApiUrl } from './src/services/api';
+import {
+  DEFAULT_LIVE_API_URL,
+  LOCAL_WIFI_API_URL,
+  IS_DEV_MODE,
+  PRIVACY_POLICY_URL,
+} from './src/config/env';
+import { LangCode, SUPPORTED_LANGUAGES, mt } from './src/i18n/translations';
+import { MobileStorage, OfflineTxnItem } from './src/services/storage';
+import { PlanningMobileTab } from './src/screens/PlanningMobileTab';
+import { WalletsLoansMobileTab } from './src/screens/WalletsLoansMobileTab';
+import { AssistantMobileTab } from './src/screens/AssistantMobileTab';
 import { MobileTour, TourStep } from './src/components/MobileTour';
 import { MobileGuidanceModal } from './src/components/MobileGuidanceModal';
+
+type MobileTabId =
+  | 'dashboard'
+  | 'transactions'
+  | 'planning'
+  | 'wallets'
+  | 'family'
+  | 'recurring'
+  | 'reports'
+  | 'assistant'
+  | 'profile';
 
 export default function App() {
   // Global App States
   const [user, setUser] = useState<any>(null);
   const [token, setToken] = useState<string | null>(null);
+  const [refreshToken, setRefreshToken] = useState<string | null>(null);
+  const [booting, setBooting] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'transactions' | 'family' | 'recurring' | 'reports' | 'profile'>('dashboard');
+  const [activeTab, setActiveTab] = useState<MobileTabId>('dashboard');
+
+  // Theme, Language & Offline Queue
+  const [themeMode, setThemeMode] = useState<'light' | 'dark'>('light');
+  const theme = themeMode === 'dark' ? DarkColors : LightColors;
+  const [lang, setLang] = useState<LangCode>('en');
+  const [isOnline, setIsOnline] = useState(true);
+  const [offlineQueue, setOfflineQueue] = useState<OfflineTxnItem[]>([]);
+  const [syncingQueue, setSyncingQueue] = useState(false);
+
+  // Dashboard Timeframe & Loading Error
+  const [dashTimeframe, setDashTimeframe] = useState<'weekly' | 'monthly' | 'yearly'>('monthly');
+  const [dashError, setDashError] = useState('');
 
   // Server URL Configuration Modal
   const [showServerModal, setShowServerModal] = useState(false);
@@ -37,7 +76,7 @@ export default function App() {
 
   // Auth & Onboarding States
   const [authStep, setAuthStep] = useState<'phone' | 'otp'>('phone');
-  const [phoneInput, setPhoneInput] = useState('9876543210');
+  const [phoneInput, setPhoneInput] = useState(IS_DEV_MODE ? '9876543210' : '');
   const [otpInput, setOtpInput] = useState('');
   const [demoOtp, setDemoOtp] = useState('');
   
@@ -119,6 +158,139 @@ export default function App() {
   });
   const [savingSms, setSavingSms] = useState(false);
 
+  const handleSignOut = async (revokeServer = true) => {
+    try {
+      if (revokeServer && token) {
+        await MobileAPI.logoutSession(refreshToken).catch(() => {});
+      }
+    } finally {
+      await MobileStorage.clearAuth();
+      setAuthToken(null, null);
+      setToken(null);
+      setRefreshToken(null);
+      setUser(null);
+      setOfflineQueue([]);
+      setAuthStep('phone');
+      setOtpInput('');
+    }
+  };
+
+  const syncOfflineQueueNow = async (queueToSync?: OfflineTxnItem[]) => {
+    const items = queueToSync || offlineQueue;
+    if (!items.length || syncingQueue || !token) return;
+    setSyncingQueue(true);
+    try {
+      await MobileAPI.syncOfflineTransactions(items);
+      await MobileStorage.saveOfflineQueue([]);
+      setOfflineQueue([]);
+      loadDashboardData(dashTimeframe);
+      if (activeTab === 'transactions') loadTransactions();
+      Alert.alert('Synced', `${items.length} offline transaction(s) synced cleanly.`);
+    } catch (err: any) {
+      Alert.alert('Sync Deferred', err?.message || 'Will retry automatically when connected.');
+    } finally {
+      setSyncingQueue(false);
+    }
+  };
+
+  // Boot session from SecureStore + Preferences + NetInfo listener
+  useEffect(() => {
+    let netUnsub: any = null;
+    setTokenCallbacks(
+      async (newTok, newRef) => {
+        setToken(newTok);
+        if (newRef !== undefined) setRefreshToken(newRef);
+        await MobileStorage.saveAuth(newTok, newRef, user);
+      },
+      () => {
+        handleSignOut(false);
+      }
+    );
+
+    (async () => {
+      try {
+        const [authData, prefs, queued, savedApiUrl] = await Promise.all([
+          MobileStorage.getAuth(),
+          MobileStorage.getPreferences(),
+          MobileStorage.getOfflineQueue(),
+          MobileStorage.getApiUrl(),
+        ]);
+        setLang(prefs.language);
+        setThemeMode(prefs.theme);
+        setOfflineQueue(queued);
+        if (savedApiUrl) {
+          setApiUrl(savedApiUrl);
+          setCurrentServerUrl(savedApiUrl);
+        }
+
+        if (authData.token) {
+          setAuthToken(authData.token, authData.refreshToken);
+          setToken(authData.token);
+          setRefreshToken(authData.refreshToken);
+          if (authData.user) {
+            setUser({ ...authData.user, isOnboarded: true });
+          }
+          try {
+            const meRes = await MobileAPI.getMe();
+            if (meRes?.user) {
+              const verified = { ...meRes.user, isOnboarded: true };
+              setUser(verified);
+              await MobileStorage.saveUser(verified);
+              if (meRes.user.language) setLang(meRes.user.language);
+              if (meRes.user.themePreference === 'dark' || meRes.user.themePreference === 'light') {
+                setThemeMode(meRes.user.themePreference);
+              }
+            }
+          } catch {
+            // Keep cached session if offline
+          }
+        }
+      } finally {
+        setBooting(false);
+      }
+    })();
+
+    netUnsub = NetInfo.addEventListener((state) => {
+      const online = Boolean(state.isConnected && state.isInternetReachable !== false);
+      setIsOnline(online);
+    });
+
+    return () => {
+      if (typeof netUnsub === 'function') netUnsub();
+    };
+  }, []);
+
+  // Auto-sync offline queue when coming online
+  useEffect(() => {
+    if (isOnline && token && offlineQueue.length > 0 && !syncingQueue) {
+      syncOfflineQueueNow(offlineQueue);
+    }
+  }, [isOnline, token, offlineQueue.length]);
+
+  // Android Hardware Back Button handling
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (tourVisible) {
+        setTourVisible(false);
+        return true;
+      }
+      if (guidanceVisible) {
+        setGuidanceVisible(false);
+        return true;
+      }
+      if (showNotifModal) {
+        setShowNotifModal(false);
+        return true;
+      }
+      if (activeTab !== 'dashboard') {
+        setActiveTab('dashboard');
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [activeTab, tourVisible, guidanceVisible, showNotifModal]);
+
   // ----------------------------------------------------
   // AUTHENTICATION FLOW
   // ----------------------------------------------------
@@ -130,9 +302,14 @@ export default function App() {
     setLoading(true);
     try {
       const res = await MobileAPI.sendOtp(phoneInput);
-      if (res.otp) setDemoOtp(res.otp);
+      setDemoOtp(res.otp || '');
       setAuthStep('otp');
-      Alert.alert('OTP Sent', `Verification code sent to +91 ${phoneInput}. (Demo OTP: ${res.otp || '123456'})`);
+      Alert.alert(
+        'OTP Sent',
+        res.otp
+          ? `Verification code sent to +91 ${phoneInput}. Test OTP: ${res.otp}`
+          : `Verification code sent to +91 ${phoneInput}.`
+      );
     } catch (err: any) {
       Alert.alert('Error', err.message || 'Failed to send OTP.');
     } finally {
@@ -149,10 +326,12 @@ export default function App() {
     try {
       const res = await MobileAPI.verifyOtp(phoneInput, otpInput);
       setToken(res.token);
-      setAuthToken(res.token);
+      setRefreshToken(res.refreshToken || null);
+      setAuthToken(res.token, res.refreshToken || null);
       const authenticatedUser = { ...res.user, isOnboarded: true };
       setUser(authenticatedUser);
-      loadDashboardData();
+      await MobileStorage.saveAuth(res.token, res.refreshToken || null, authenticatedUser);
+      loadDashboardData(dashTimeframe);
       checkModuleTutorial(authenticatedUser, 'dashboard');
     } catch (err: any) {
       Alert.alert('Error', err.message || 'Invalid OTP code.');
@@ -174,7 +353,8 @@ export default function App() {
         accountNumber: onboardAccount.trim(),
       });
       setUser(res.user);
-      loadDashboardData();
+      await MobileStorage.saveUser(res.user);
+      loadDashboardData(dashTimeframe);
       checkModuleTutorial(res.user, 'dashboard');
     } catch (err: any) {
       Alert.alert('Error', err.message || 'Failed to complete onboarding.');
@@ -186,18 +366,21 @@ export default function App() {
   // ----------------------------------------------------
   // DATA FETCHING
   // ----------------------------------------------------
-  const loadDashboardData = async () => {
+  const loadDashboardData = async (tf: 'weekly' | 'monthly' | 'yearly' = dashTimeframe) => {
     try {
-      const res = await MobileAPI.getDashboardSummary();
+      setDashError('');
+      const res = await MobileAPI.getDashboardSummary(tf);
       setDashboardData(res);
-      // Also load notifications & pending invitations
-      const nRes = await MobileAPI.getNotifications();
-      setNotifications(nRes.notifications || []);
-      setUnreadCount(nRes.unreadCount || 0);
+      const nRes = await MobileAPI.getNotifications().catch(() => null);
+      if (nRes?.notifications) {
+        setNotifications(nRes.notifications || []);
+        setUnreadCount(nRes.unreadCount || 0);
+      }
       const myInvRes = await MobileAPI.getMyInvitations().catch(() => null);
       if (myInvRes?.invitations) setMyInvitations(myInvRes.invitations);
-    } catch (err) {
+    } catch (err: any) {
       console.warn('Dashboard fetch error:', err);
+      setDashError(err?.message || 'Unable to refresh dashboard.');
     }
   };
 
@@ -296,21 +479,30 @@ export default function App() {
 
   useEffect(() => {
     if (user?.isOnboarded) {
-      if (activeTab === 'dashboard') loadDashboardData();
+      if (activeTab === 'dashboard') loadDashboardData(dashTimeframe);
       if (activeTab === 'transactions') loadTransactions();
       if (activeTab === 'family') loadFamilyData();
       if (activeTab === 'recurring') loadRecurring();
       if (activeTab === 'reports') loadReports();
       if (activeTab === 'profile') loadSmsPreferences();
     }
-  }, [activeTab, txnFilter, user?.isOnboarded]);
+  }, [activeTab, txnFilter, dashTimeframe, user?.isOnboarded]);
 
-  // Register Expo Push Token if available on physical device
+  // Register Expo Push Token & handle notification deep links
   useEffect(() => {
     if (!token || !user?.isOnboarded) return;
+    let responseSub: any = null;
     (async () => {
       try {
         const Notifications = require('expo-notifications');
+        if (Platform.OS === 'android' && Notifications?.setNotificationChannelAsync) {
+          await Notifications.setNotificationChannelAsync('default', {
+            name: 'ERM Alerts & Reminders',
+            importance: Notifications.AndroidImportance?.MAX || 5,
+            vibrationPattern: [0, 250, 250, 250],
+            sound: 'chime.wav',
+          }).catch(() => {});
+        }
         if (Notifications?.getPermissionsAsync) {
           const { status } = await Notifications.getPermissionsAsync();
           let finalStatus = status;
@@ -325,10 +517,22 @@ export default function App() {
             }
           }
         }
+        if (Notifications?.addNotificationResponseReceivedListener) {
+          responseSub = Notifications.addNotificationResponseReceivedListener((resp: any) => {
+            const dl = String(resp?.notification?.request?.content?.data?.deepLink || '');
+            if (dl.includes('recurring')) setActiveTab('recurring');
+            else if (dl.includes('planning') || dl.includes('budget')) setActiveTab('planning');
+            else if (dl.includes('family')) setActiveTab('family');
+            else if (dl.includes('transactions')) setActiveTab('transactions');
+          });
+        }
       } catch (e) {
         // Ignore in simulators/web where push permissions are unavailable
       }
     })();
+    return () => {
+      if (responseSub?.remove) responseSub.remove();
+    };
   }, [token, user?.isOnboarded]);
 
   // ----------------------------------------------------
@@ -426,25 +630,50 @@ export default function App() {
   // ACTION HANDLERS
   // ----------------------------------------------------
   const handleCreateTxn = async () => {
-    if (!txnAmount || isNaN(Number(txnAmount))) {
-      Alert.alert('Error', 'Please enter a valid amount.');
+    if (!txnAmount || isNaN(Number(txnAmount)) || Number(txnAmount) <= 0) {
+      Alert.alert('Error', 'Please enter a valid positive amount.');
       return;
     }
+    const clientTxnId = `mob-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const payload = {
+      type: txnType,
+      amount: Number(txnAmount),
+      date: new Date().toISOString(),
+      category: txnCategory,
+      reason: txnReason,
+      clientTxnId,
+    };
+
+    if (!isOnline) {
+      const nextQ = await MobileStorage.enqueueTxn(payload);
+      setOfflineQueue(nextQ);
+      setShowAddTxnModal(false);
+      setTxnAmount('');
+      setTxnReason('');
+      Alert.alert('Saved Offline', 'Transaction queued locally and will sync automatically when online.');
+      return;
+    }
+
     try {
-      await MobileAPI.createTransaction({
-        type: txnType,
-        amount: Number(txnAmount),
-        date: new Date().toISOString(),
-        category: txnCategory,
-        reason: txnReason,
-      });
+      await MobileAPI.createTransaction(payload);
       setShowAddTxnModal(false);
       setTxnAmount('');
       setTxnReason('');
       loadTransactions();
+      loadDashboardData(dashTimeframe);
       Alert.alert('Success', `${txnType === 'credit' ? 'Income' : 'Expense'} recorded!`);
     } catch (err: any) {
-      Alert.alert('Error', err.message || 'Failed to create transaction.');
+      const msg = String(err?.message || '');
+      if (msg.toLowerCase().includes('network') || msg.toLowerCase().includes('timed out')) {
+        const nextQ = await MobileStorage.enqueueTxn(payload);
+        setOfflineQueue(nextQ);
+        setShowAddTxnModal(false);
+        setTxnAmount('');
+        setTxnReason('');
+        Alert.alert('Saved Offline', 'Connection lost. Queued locally for automatic sync.');
+      } else {
+        Alert.alert('Error', msg || 'Failed to create transaction.');
+      }
     }
   };
 
@@ -650,12 +879,26 @@ export default function App() {
 
   const formatCurrency = (val: number) => '₹' + Number(val || 0).toLocaleString('en-IN');
 
+  if (booting) {
+    return (
+      <SafeAreaProvider>
+        <SafeAreaContainer style={[styles.authContainer, { justifyContent: 'center', alignItems: 'center' }]}>
+          <ActivityIndicator size="large" color="#FFFFFF" />
+          <Text style={{ color: '#EDE9FE', fontSize: 13, fontWeight: '700', marginTop: 12 }}>
+            Loading ERM – Every Rupee Matters...
+          </Text>
+        </SafeAreaContainer>
+      </SafeAreaProvider>
+    );
+  }
+
   // ====================================================
   // SCREEN 1: LOGIN & OTP
   // ====================================================
   if (!user || !token) {
     return (
-      <SafeAreaView style={styles.authContainer}>
+      <SafeAreaProvider>
+      <SafeAreaContainer style={styles.authContainer}>
         <StatusBar barStyle="light-content" backgroundColor="#4C1D95" />
         <ScrollView contentContainerStyle={styles.authScroll}>
           {/* Logo Badge */}
@@ -666,32 +909,35 @@ export default function App() {
               resizeMode="contain"
             />
           </View>
-          <Text style={styles.authTitle}>ERM - Every Rupee Matters</Text>
-          <Text style={styles.authSubtitle}>Secure Finance, Loans & Recurring Ledger</Text>
+          <Text style={styles.authTitle}>{mt(lang, 'appName')}</Text>
+          <Text style={styles.authSubtitle}>Secure Finance, Budgets, Wallets & Family Ledger</Text>
 
-          {/* Server URL Badge / Switcher */}
-          <TouchableOpacity
-            style={styles.serverPill}
-            onPress={() => {
-              setInputServerUrl(currentServerUrl);
-              setShowServerModal(true);
-            }}
-          >
-            <Text style={styles.serverPillText}>
-              🌐 Backend: <Text style={{ fontWeight: 'bold' }}>{currentServerUrl}</Text> (Tap to edit)
-            </Text>
-          </TouchableOpacity>
+          {/* Server URL & Demo Helpers only shown in Development builds */}
+          {IS_DEV_MODE && (
+            <>
+              <TouchableOpacity
+                style={styles.serverPill}
+                onPress={() => {
+                  setInputServerUrl(currentServerUrl);
+                  setShowServerModal(true);
+                }}
+              >
+                <Text style={styles.serverPillText}>
+                  Backend: <Text style={{ fontWeight: 'bold' }}>{currentServerUrl}</Text> (Tap to edit)
+                </Text>
+              </TouchableOpacity>
 
-          {/* Quick Demo Pill */}
-          <TouchableOpacity
-            style={styles.demoPill}
-            onPress={() => {
-              setPhoneInput('9876543210');
-              setOtpInput('123456');
-            }}
-          >
-            <Text style={styles.demoPillText}>✨ Fill Demo Credentials (9876543210 / 123456)</Text>
-          </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.demoPill}
+                onPress={() => {
+                  setPhoneInput('9876543210');
+                  setOtpInput('123456');
+                }}
+              >
+                <Text style={styles.demoPillText}>Fill Demo Account (9876543210 / 123456)</Text>
+              </TouchableOpacity>
+            </>
+          )}
 
           <View style={styles.authCard}>
             {authStep === 'phone' ? (
@@ -806,6 +1052,7 @@ export default function App() {
                     const trimmed = inputServerUrl.trim();
                     setApiUrl(trimmed);
                     setCurrentServerUrl(trimmed);
+                    MobileStorage.saveApiUrl(trimmed).catch(() => {});
                     setShowServerModal(false);
                     Alert.alert('Server Updated', `Now connecting to: ${trimmed}`);
                   }}
@@ -816,7 +1063,8 @@ export default function App() {
             </View>
           </View>
         </Modal>
-      </SafeAreaView>
+      </SafeAreaContainer>
+      </SafeAreaProvider>
     );
   }
 
@@ -824,7 +1072,8 @@ export default function App() {
   // MAIN APP NAVIGATION & HEADER
   // ====================================================
   return (
-    <SafeAreaView style={styles.appContainer}>
+    <SafeAreaProvider>
+    <SafeAreaContainer style={[styles.appContainer, { backgroundColor: theme.background }]}>
       <StatusBar barStyle="light-content" backgroundColor={Colors.primaryDark} />
 
       {/* Interactive Tour Modal */}
@@ -910,11 +1159,76 @@ export default function App() {
         </View>
       </View>
 
+      {/* Offline / Pending Sync Banner */}
+      {(!isOnline || offlineQueue.length > 0) && (
+        <View style={{ backgroundColor: isOnline ? '#DBEAFE' : '#FEF3C7', paddingHorizontal: 14, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Text style={{ fontSize: 11, fontWeight: '700', color: isOnline ? '#1E3A8A' : '#92400E', flex: 1 }}>
+            {!isOnline
+              ? `${mt(lang, 'offlineBanner')} (${offlineQueue.length})`
+              : `${offlineQueue.length} offline item(s) ready`}
+          </Text>
+          {isOnline && offlineQueue.length > 0 && (
+            <TouchableOpacity onPress={() => syncOfflineQueueNow()} disabled={syncingQueue}>
+              <Text style={{ fontSize: 11, fontWeight: '900', color: Colors.primaryDark }}>
+                {syncingQueue ? 'Syncing...' : mt(lang, 'syncNow')}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
+
       {/* Module Content Body */}
       <View style={styles.contentArea}>
         {/* TAB 1: DASHBOARD */}
         {activeTab === 'dashboard' && (
           <ScrollView contentContainerStyle={styles.tabScroll}>
+            {dashError ? (
+              <View style={{ backgroundColor: '#FFE4E6', padding: 12, borderRadius: 14, marginBottom: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ color: '#9F1239', fontSize: 12, fontWeight: '700', flex: 1 }}>{dashError}</Text>
+                <TouchableOpacity onPress={() => loadDashboardData(dashTimeframe)}>
+                  <Text style={{ color: '#9F1239', fontWeight: '900', fontSize: 12 }}>Retry</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
+            {/* Weekly / Monthly / Yearly Timeframe Filter */}
+            <View style={{ flexDirection: 'row', gap: 6, marginBottom: 12 }}>
+              {(['weekly', 'monthly', 'yearly'] as const).map((tf) => (
+                <TouchableOpacity
+                  key={tf}
+                  onPress={() => setDashTimeframe(tf)}
+                  style={[
+                    styles.filterPill,
+                    { backgroundColor: dashTimeframe === tf ? theme.primary : theme.surface, borderColor: theme.border, borderWidth: 1 },
+                  ]}
+                >
+                  <Text style={{ color: dashTimeframe === tf ? '#FFF' : theme.text, fontSize: 11, fontWeight: '700', textTransform: 'capitalize' }}>
+                    {tf}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* Quick Actions Strip */}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TouchableOpacity onPress={() => setShowAddTxnModal(true)} style={[styles.filterPill, { backgroundColor: theme.primary }]}>
+                  <Text style={{ color: '#FFF', fontSize: 11, fontWeight: '800' }}>+ {mt(lang, 'addTxn')}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setActiveTab('planning')} style={[styles.filterPill, { backgroundColor: theme.surface, borderColor: theme.border, borderWidth: 1 }]}>
+                  <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800' }}>{mt(lang, 'planning')}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setActiveTab('wallets')} style={[styles.filterPill, { backgroundColor: theme.surface, borderColor: theme.border, borderWidth: 1 }]}>
+                  <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800' }}>{mt(lang, 'accounts')}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setActiveTab('assistant')} style={[styles.filterPill, { backgroundColor: theme.surface, borderColor: theme.border, borderWidth: 1 }]}>
+                  <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800' }}>{mt(lang, 'assistant')}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setActiveTab('reports')} style={[styles.filterPill, { backgroundColor: theme.surface, borderColor: theme.border, borderWidth: 1 }]}>
+                  <Text style={{ color: theme.primary, fontSize: 11, fontWeight: '800' }}>{mt(lang, 'reports')}</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
             {/* Urgent Due Today Banner */}
             {dashboardData?.dueToday && dashboardData.dueToday.length > 0 && (
               <View style={styles.dueTodayBanner}>
@@ -966,6 +1280,24 @@ export default function App() {
                 </Text>
               </View>
             </View>
+
+            {/* Monthly Budget & Savings Goals Summary */}
+            {dashboardData?.budgetSummary?.totalBudget > 0 && (
+              <TouchableOpacity
+                onPress={() => setActiveTab('planning')}
+                style={[styles.listCard, { backgroundColor: theme.surface, borderColor: theme.border, flexDirection: 'column', alignItems: 'stretch' }]}
+              >
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                  <Text style={{ color: theme.text, fontWeight: '800', fontSize: 12 }}>Monthly Budget Utilization</Text>
+                  <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 12 }}>
+                    {dashboardData.budgetSummary.utilizationPct || 0}%
+                  </Text>
+                </View>
+                <Text style={{ color: theme.textSecondary, fontSize: 11, marginTop: 2 }}>
+                  Spent {formatCurrency(dashboardData.budgetSummary.totalSpent)} of {formatCurrency(dashboardData.budgetSummary.totalBudget)}
+                </Text>
+              </TouchableOpacity>
+            )}
 
             {/* Upcoming Payments Header (Due in ≤ 3 Days) */}
             <View style={styles.sectionHeader}>
@@ -1372,6 +1704,21 @@ export default function App() {
           </ScrollView>
         )}
 
+        {/* TAB: PLANNING (BUDGETS & SAVINGS GOALS) */}
+        {activeTab === 'planning' && (
+          <PlanningMobileTab colors={theme} formatCurrency={formatCurrency} />
+        )}
+
+        {/* TAB: WALLETS, TRANSFERS & BORROW/LEND LOANS */}
+        {activeTab === 'wallets' && (
+          <WalletsLoansMobileTab colors={theme} formatCurrency={formatCurrency} />
+        )}
+
+        {/* TAB: AI FINANCIAL ASSISTANT */}
+        {activeTab === 'assistant' && (
+          <AssistantMobileTab colors={theme} />
+        )}
+
         {/* TAB 3: RECURRING PAYMENTS */}
         {activeTab === 'recurring' && (
           <View style={{ flex: 1 }}>
@@ -1403,14 +1750,33 @@ export default function App() {
 
                   <View style={styles.recurringBottomRow}>
                     <Text style={styles.cardSub}>
-                      Next Due: {new Date(item.nextDueDate).toLocaleDateString()}
+                      Next Due: {new Date(item.nextDueDate).toLocaleDateString()} {item.status === 'Paused' ? '(Paused)' : ''}
                     </Text>
-                    <TouchableOpacity
-                      style={styles.settleBtn}
-                      onPress={() => handleMarkPaid(item._id)}
-                    >
-                      <Text style={styles.settleBtnText}>Mark Paid ✓</Text>
-                    </TouchableOpacity>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      {item.status !== 'Completed' && (
+                        <TouchableOpacity
+                          style={[styles.settleBtn, { backgroundColor: item.status === 'Paused' ? '#DCFCE7' : '#FEF3C7' }]}
+                          onPress={() => {
+                            const nextStatus = item.status === 'Paused' ? 'Active' : 'Paused';
+                            MobileAPI.updateRecurringStatus(item._id, nextStatus)
+                              .then(loadRecurring)
+                              .catch((e) => Alert.alert('Error', e.message));
+                          }}
+                        >
+                          <Text style={[styles.settleBtnText, { color: item.status === 'Paused' ? '#166534' : '#92400E' }]}>
+                            {item.status === 'Paused' ? 'Resume' : 'Pause'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                      {item.status !== 'Paused' && item.status !== 'Completed' && (
+                        <TouchableOpacity
+                          style={styles.settleBtn}
+                          onPress={() => handleMarkPaid(item._id)}
+                        >
+                          <Text style={styles.settleBtnText}>Mark Paid ✓</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
                   </View>
                 </View>
               )}
@@ -1520,7 +1886,7 @@ export default function App() {
                     opacity: item.disabled ? 0.45 : 1,
                   }}
                 >
-                  <Text style={{ fontSize: 12, color: Colors.textPrimary, flex: 1, paddingRight: 8 }}>
+                  <Text style={{ fontSize: 12, color: theme.text, flex: 1, paddingRight: 8 }}>
                     {item.label}
                   </Text>
                   <Switch
@@ -1533,46 +1899,133 @@ export default function App() {
               ))}
             </View>
 
+            {/* Appearance & Multi-Language Settings */}
+            <View style={[styles.profileDetailCard, { marginTop: 14, backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <Text style={[styles.cardTitle, { color: theme.text }]}>Dark Mode</Text>
+                <Switch
+                  value={themeMode === 'dark'}
+                  trackColor={{ false: '#CBD5E1', true: Colors.primary }}
+                  onValueChange={(val) => {
+                    const next = val ? 'dark' : 'light';
+                    setThemeMode(next);
+                    MobileStorage.savePreferences({ theme: next });
+                    MobileAPI.updatePreferences({ themePreference: next }).catch(() => {});
+                  }}
+                />
+              </View>
+
+              <Text style={[styles.fieldLabel, { marginTop: 4 }]}>Language / மொழி / भाषा</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                {SUPPORTED_LANGUAGES.map((l) => (
+                  <TouchableOpacity
+                    key={l.code}
+                    onPress={() => {
+                      setLang(l.code);
+                      MobileStorage.savePreferences({ language: l.code });
+                      MobileAPI.updatePreferences({ language: l.code }).catch(() => {});
+                    }}
+                    style={[
+                      styles.filterPill,
+                      { backgroundColor: lang === l.code ? Colors.primary : theme.surfaceAlt, borderColor: theme.border, borderWidth: 1 },
+                    ]}
+                  >
+                    <Text style={{ color: lang === l.code ? '#FFF' : theme.text, fontSize: 11, fontWeight: '700' }}>
+                      {l.nativeLabel}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+
+            {/* Quick Navigation to Family / Reports / AI */}
+            <View style={[styles.profileDetailCard, { marginTop: 14, backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <Text style={[styles.cardTitle, { color: theme.text, marginBottom: 8 }]}>More Modules & Legal</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                <TouchableOpacity onPress={() => setActiveTab('family')} style={[styles.filterPill, { backgroundColor: theme.primarySubtle }]}>
+                  <Text style={{ color: theme.primary, fontWeight: '700', fontSize: 12 }}>{mt(lang, 'family')}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setActiveTab('reports')} style={[styles.filterPill, { backgroundColor: theme.primarySubtle }]}>
+                  <Text style={{ color: theme.primary, fontWeight: '700', fontSize: 12 }}>{mt(lang, 'reports')}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setActiveTab('assistant')} style={[styles.filterPill, { backgroundColor: theme.primarySubtle }]}>
+                  <Text style={{ color: theme.primary, fontWeight: '700', fontSize: 12 }}>{mt(lang, 'assistant')}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => Linking.openURL(PRIVACY_POLICY_URL)} style={[styles.filterPill, { backgroundColor: theme.surfaceAlt, borderWidth: 1, borderColor: theme.border }]}>
+                  <Text style={{ color: theme.text, fontWeight: '700', fontSize: 12 }}>{mt(lang, 'privacyPolicy')}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
             {/* Reset Walkthroughs Button */}
             <TouchableOpacity
               style={styles.resetTourBtn}
               onPress={handleResetWalkthroughs}
             >
-              <Text style={styles.resetTourText}>✨ Reset All Walkthrough Tutorials</Text>
+              <Text style={styles.resetTourText}>Reset All Walkthrough Tutorials</Text>
             </TouchableOpacity>
 
             {/* Logout Button */}
             <TouchableOpacity
               style={styles.logoutBtn}
+              onPress={() => handleSignOut(true)}
+            >
+              <Text style={styles.logoutText}>{mt(lang, 'logout')}</Text>
+            </TouchableOpacity>
+
+            {/* Delete Account Button (Google Play Policy Mandatory) */}
+            <TouchableOpacity
+              style={[styles.logoutBtn, { backgroundColor: '#FFE4E6', borderColor: '#FDA4AF', marginTop: 10, marginBottom: 24 }]}
               onPress={() => {
-                setUser(null);
-                setToken(null);
-                setAuthToken(null);
+                Alert.alert(
+                  'Delete Account Permanently',
+                  'This permanently erases your profile, transactions, budgets, goals, and sessions. This cannot be undone.',
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Delete Forever',
+                      style: 'destructive',
+                      onPress: async () => {
+                        try {
+                          await MobileAPI.deleteAccount('DELETE');
+                          await handleSignOut(false);
+                          Alert.alert('Account Deleted', 'Your account and financial data have been erased.');
+                        } catch (err: any) {
+                          Alert.alert('Error', err?.message || 'Failed to delete account.');
+                        }
+                      },
+                    },
+                  ]
+                );
               }}
             >
-              <Text style={styles.logoutText}>Log Out</Text>
+              <Text style={[styles.logoutText, { color: '#BE123C' }]}>{mt(lang, 'deleteAccount')}</Text>
             </TouchableOpacity>
           </ScrollView>
         )}
       </View>
 
-      {/* Bottom Navigation Strip */}
-      <View style={styles.bottomNav}>
+      {/* Bottom Navigation Strip (Scrollable on small screens so every module fits cleanly) */}
+      <View style={[styles.bottomNav, { backgroundColor: theme.surface, borderTopColor: theme.border }]}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1, justifyContent: 'space-around' }}>
         {[
-          { id: 'dashboard', label: 'Home', icon: '📊' },
-          { id: 'transactions', label: 'Ledger', icon: '💳' },
-          { id: 'family', label: 'Family', icon: '👨\u200d👩\u200d👧' },
-          { id: 'recurring', label: 'Dues', icon: '🔄' },
-          { id: 'reports', label: 'Reports', icon: '📈' },
-          { id: 'profile', label: 'Profile', icon: '👤' },
+          { id: 'dashboard', label: mt(lang, 'dashboard'), icon: '🏠' },
+          { id: 'transactions', label: mt(lang, 'transactions'), icon: '💳' },
+          { id: 'planning', label: mt(lang, 'planning'), icon: '🎯' },
+          { id: 'wallets', label: mt(lang, 'accounts'), icon: '🏦' },
+          { id: 'recurring', label: mt(lang, 'recurring'), icon: '🔄' },
+          { id: 'family', label: mt(lang, 'family'), icon: '👨\u200d👩\u200d👧' },
+          { id: 'reports', label: mt(lang, 'reports'), icon: '📈' },
+          { id: 'assistant', label: mt(lang, 'assistant'), icon: '🤖' },
+          { id: 'profile', label: mt(lang, 'profile'), icon: '⚙️' },
         ].map((item) => {
           const isActive = activeTab === item.id;
           return (
             <TouchableOpacity
               key={item.id}
-              style={styles.navItem}
+              style={[styles.navItem, { minWidth: 64 }]}
               onPress={() => {
-                setActiveTab(item.id as any);
+                setActiveTab(item.id as MobileTabId);
                 checkModuleTutorial(user, item.id);
               }}
             >
@@ -1581,7 +2034,8 @@ export default function App() {
                 numberOfLines={1}
                 style={[
                   styles.navLabel,
-                  isActive && { color: Colors.primary, fontWeight: 'bold' },
+                  { color: theme.textSecondary },
+                  isActive && { color: theme.primary, fontWeight: 'bold' },
                 ]}
               >
                 {item.label}
@@ -1589,6 +2043,7 @@ export default function App() {
             </TouchableOpacity>
           );
         })}
+        </ScrollView>
       </View>
 
       {/* Notifications & Family Invitations Modal */}
@@ -1949,7 +2404,8 @@ export default function App() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
-    </SafeAreaView>
+    </SafeAreaContainer>
+    </SafeAreaProvider>
   );
 }
 

@@ -45,7 +45,23 @@ const recurringPaymentSchema = new mongoose.Schema(
     },
     paymentType: {
       type: String,
-      enum: ['EMI', 'Bank Loan', 'Personal Loan', 'Subscription', 'Gold Loan', 'Home Loan', 'Car Loan', 'Insurance', 'Rent', 'Electricity', 'Other'],
+      enum: [
+        'EMI',
+        'Bank Loan',
+        'Personal Loan',
+        'Education Loan',
+        'Subscription',
+        'OTT Subscriptions',
+        'Gold Loan',
+        'Home Loan',
+        'Car Loan',
+        'Insurance',
+        'Rent',
+        'Electricity',
+        'Internet',
+        'Mobile Recharge',
+        'Other',
+      ],
       required: true,
     },
     startDate: {
@@ -62,14 +78,42 @@ const recurringPaymentSchema = new mongoose.Schema(
     },
     recurrenceType: {
       type: String,
-      enum: ['Daily', 'Weekly', 'Monthly', 'Quarterly', 'Yearly'],
+      enum: ['Daily', 'Weekly', 'Monthly', 'Quarterly', 'Half-Yearly', 'Yearly', 'Custom'],
       required: true,
+    },
+    customIntervalDays: {
+      type: Number,
+      default: 30,
+      min: 1,
     },
     amount: {
       type: Number,
       required: true,
       min: 0.01,
     },
+    amountPaise: {
+      type: Number,
+      default: 0,
+    },
+    reminderDaysBefore: {
+      type: Number,
+      default: 3,
+      min: 0,
+      max: 30,
+    },
+    overdueReminderEnabled: {
+      type: Boolean,
+      default: true,
+    },
+    occurrenceOverrides: [
+      {
+        originalDateKey: { type: String, required: true },
+        amount: { type: Number },
+        dueDate: { type: Date },
+        title: { type: String },
+        skip: { type: Boolean, default: false },
+      },
+    ],
     reason: {
       type: String,
       trim: true,
@@ -102,6 +146,15 @@ const recurringPaymentSchema = new mongoose.Schema(
 recurringPaymentSchema.index({ user: 1, nextDueDate: 1 });
 recurringPaymentSchema.index({ user: 1, status: 1 });
 recurringPaymentSchema.index({ familyId: 1, status: 1, nextDueDate: 1 });
+
+recurringPaymentSchema.pre('validate', function (next) {
+  if (this.amount !== undefined && !Number.isNaN(Number(this.amount))) {
+    const p = Math.round(Number(this.amount) * 100);
+    this.amountPaise = p;
+    this.amount = Number((p / 100).toFixed(2));
+  }
+  next();
+});
 
 module.exports = mongoose.model('RecurringPayment', recurringPaymentSchema);
 

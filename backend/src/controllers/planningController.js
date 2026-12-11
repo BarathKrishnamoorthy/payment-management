@@ -2,6 +2,8 @@ const mongoose = require('mongoose');
 const Budget = require('../models/Budget');
 const SavingsGoal = require('../models/SavingsGoal');
 const Transaction = require('../models/Transaction');
+const Account = require('../models/Account');
+const User = require('../models/User');
 const fallbackStore = require('../utils/fallbackStore');
 const {
   resolveFamilyContext,
@@ -9,7 +11,12 @@ const {
   getFamilyMemberMaps,
   buildFamilyRecordScopeQuery,
 } = require('../utils/familyAuth');
-const { evaluateBudgetSmsAlerts, getBudgetPeriodWindow } = require('../services/notificationService');
+const {
+  evaluateBudgetSmsAlerts,
+  getBudgetPeriodWindow,
+  createInAppNotificationSafe,
+} = require('../services/notificationService');
+const { toPaise, fromPaise, pctOf, subtractAmounts, addAmounts } = require('../utils/money');
 
 const VALID_BUDGET_PERIODS = ['daily', 'weekly', 'monthly', 'yearly'];
 const isOverallCategory = (cat) => ['overall', 'all', 'all categories'].includes(String(cat || '').trim().toLowerCase());
@@ -117,10 +124,14 @@ const getBudgets = async (req, res) => {
 
     const startOfMonth = new Date(targetYear, targetMonth - 1, 1, 0, 0, 0, 0);
     const endOfMonth = new Date(targetYear, targetMonth, 0, 23, 59, 59, 999);
+    const prevMonth = targetMonth === 1 ? 12 : targetMonth - 1;
+    const prevYear = targetMonth === 1 ? targetYear - 1 : targetYear;
+    const startOfPrevMonth = new Date(prevYear, prevMonth - 1, 1, 0, 0, 0, 0);
+    const endOfPrevMonth = new Date(prevYear, prevMonth, 0, 23, 59, 59, 999);
     const startOfYear = new Date(targetYear, 0, 1, 0, 0, 0, 0);
     const endOfYear = new Date(targetYear, 11, 31, 23, 59, 59, 999);
 
-    const [monthlyAgg, yearlyAgg] = await Promise.all([
+    const [monthlyAgg, prevMonthlyAgg, yearlyAgg] = await Promise.all([
       distinctUserIds.length > 0
         ? Transaction.aggregate([
             {
@@ -133,6 +144,25 @@ const getBudgets = async (req, res) => {
             {
               $group: {
                 _id: { user: '$user', category: '$category' },
+                spentPaise: { $sum: '$amountPaise' },
+                spent: { $sum: '$amount' },
+              },
+            },
+          ])
+        : [],
+      distinctUserIds.length > 0
+        ? Transaction.aggregate([
+            {
+              $match: {
+                user: { $in: distinctUserIds },
+                type: 'debit',
+                date: { $gte: startOfPrevMonth, $lte: endOfPrevMonth },
+              },
+            },
+            {
+              $group: {
+                _id: { user: '$user', category: '$category' },
+                spentPaise: { $sum: '$amountPaise' },
                 spent: { $sum: '$amount' },
               },
             },
@@ -150,6 +180,7 @@ const getBudgets = async (req, res) => {
             {
               $group: {
                 _id: { user: '$user', category: '$category' },
+                spentPaise: { $sum: '$amountPaise' },
                 spent: { $sum: '$amount' },
               },
             },
@@ -161,16 +192,27 @@ const getBudgets = async (req, res) => {
     const monthlyUserTotalMap = {};
     monthlyAgg.forEach((item) => {
       const u = String(item._id.user);
-      monthlySpendMap[`${u}::${item._id.category}`] = item.spent;
-      monthlyUserTotalMap[u] = (monthlyUserTotalMap[u] || 0) + item.spent;
+      const val = item.spentPaise > 0 ? fromPaise(item.spentPaise) : fromPaise(toPaise(item.spent));
+      monthlySpendMap[`${u}::${item._id.category}`] = val;
+      monthlyUserTotalMap[u] = addAmounts(monthlyUserTotalMap[u] || 0, val);
+    });
+
+    const prevMonthlySpendMap = {};
+    const prevMonthlyUserTotalMap = {};
+    prevMonthlyAgg.forEach((item) => {
+      const u = String(item._id.user);
+      const val = item.spentPaise > 0 ? fromPaise(item.spentPaise) : fromPaise(toPaise(item.spent));
+      prevMonthlySpendMap[`${u}::${item._id.category}`] = val;
+      prevMonthlyUserTotalMap[u] = addAmounts(prevMonthlyUserTotalMap[u] || 0, val);
     });
 
     const yearlySpendMap = {};
     const yearlyUserTotalMap = {};
     yearlyAgg.forEach((item) => {
       const u = String(item._id.user);
-      yearlySpendMap[`${u}::${item._id.category}`] = item.spent;
-      yearlyUserTotalMap[u] = (yearlyUserTotalMap[u] || 0) + item.spent;
+      const val = item.spentPaise > 0 ? fromPaise(item.spentPaise) : fromPaise(toPaise(item.spent));
+      yearlySpendMap[`${u}::${item._id.category}`] = val;
+      yearlyUserTotalMap[u] = addAmounts(yearlyUserTotalMap[u] || 0, val);
     });
 
     // Compute exact window spending for daily/weekly budgets
@@ -210,23 +252,29 @@ const getBudgets = async (req, res) => {
       const uKey = String(b.user);
       const mapKey = `${uKey}::${b.category}`;
       let spent = 0;
+      let previousSpent = 0;
       if (b.period === 'daily' || b.period === 'weekly') {
         spent = windowSpendByBudgetId.get(String(b._id)) || 0;
       } else if (b.period === 'yearly') {
         spent = isOverallCategory(b.category) ? (yearlyUserTotalMap[uKey] || 0) : (yearlySpendMap[mapKey] || 0);
       } else {
         spent = isOverallCategory(b.category) ? (monthlyUserTotalMap[uKey] || 0) : (monthlySpendMap[mapKey] || 0);
+        previousSpent = isOverallCategory(b.category) ? (prevMonthlyUserTotalMap[uKey] || 0) : (prevMonthlySpendMap[mapKey] || 0);
       }
-      const remaining = Math.max(0, b.amount - spent);
-      const percentage = b.amount > 0 ? Math.min(100, Math.round((spent / b.amount) * 100)) : 0;
-      const isNearLimit = percentage >= 80 && spent <= b.amount;
-      const isOverBudget = spent > b.amount;
+      const budgetAmt = fromPaise(toPaise(b.amount));
+      const remaining = Math.max(0, subtractAmounts(budgetAmt, spent));
+      const percentage = pctOf(spent, budgetAmt, true);
+      const rawPercentage = pctOf(spent, budgetAmt, false);
+      const isHalfReached = rawPercentage >= 50 && rawPercentage < 80;
+      const isNearLimit = rawPercentage >= 80 && toPaise(spent) <= toPaise(budgetAmt);
+      const isOverBudget = toPaise(spent) > toPaise(budgetAmt);
+      const deltaPct = previousSpent > 0 ? Math.round(((toPaise(spent) - toPaise(previousSpent)) * 100) / toPaise(previousSpent)) : null;
       const isOwner = uKey === String(rawUserId);
       const mem = isFamilyScope ? memberByUserId.get(uKey) : null;
       const memberName = mem ? mem.fullName : (isOwner ? (req.user?.name || 'You') : 'Family Member');
 
-      totalBudget += b.amount;
-      totalSpent += spent;
+      totalBudget = addAmounts(totalBudget, budgetAmt);
+      totalSpent = addAmounts(totalSpent, spent);
 
       if (!memberCompMap.has(uKey)) {
         memberCompMap.set(uKey, {
@@ -264,8 +312,12 @@ const getBudgets = async (req, res) => {
         ...b.toObject(),
         name: b.name || `${b.category} Budget`,
         spent,
+        previousSpent,
+        deltaPct,
         remaining,
         percentage,
+        rawPercentage,
+        isHalfReached,
         isNearLimit,
         isOverBudget,
         memberName,
@@ -275,6 +327,8 @@ const getBudgets = async (req, res) => {
       };
     });
 
+    const prevTotalSpent = enrichedBudgets.reduce((s, b) => addAmounts(s, b.previousSpent || 0), 0);
+
     res.status(200).json({
       success: true,
       scope: isFamilyScope ? 'family' : 'personal',
@@ -282,8 +336,9 @@ const getBudgets = async (req, res) => {
       overview: {
         totalBudget,
         totalSpent,
-        remaining: Math.max(0, totalBudget - totalSpent),
-        percentage: totalBudget > 0 ? Math.min(100, Math.round((totalSpent / totalBudget) * 100)) : 0,
+        remaining: Math.max(0, subtractAmounts(totalBudget, totalSpent)),
+        percentage: pctOf(totalSpent, totalBudget, true),
+        previousSpent: prevTotalSpent,
       },
       memberComparison: Array.from(memberCompMap.values()),
       categoryAnalysis: Array.from(categoryAnalysisMap.values()),
@@ -344,11 +399,13 @@ const createBudget = async (req, res) => {
         period: budgetPeriod,
         month: targetMonth,
         year: targetYear,
+        ...(budgetPeriod === 'daily' || budgetPeriod === 'weekly' ? { dateKey } : {}),
       },
       {
         familyId,
         name: budgetName,
-        amount: budgetAmount,
+        amount: fromPaise(toPaise(budgetAmount)),
+        amountPaise: toPaise(budgetAmount),
         period: budgetPeriod,
         dateKey,
         status: 'active',
@@ -539,13 +596,57 @@ const createSavingsGoal = async (req, res) => {
   }
 };
 
+const updateSavingsGoal = async (req, res) => {
+  try {
+    const userId = req.user ? req.user._id : 'demo-user-id';
+    const { id } = req.params;
+    const { goalName, name, targetAmount, category, targetDate, notes } = req.body;
+
+    if (!isDbReady() || !mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ success: false, message: 'Valid goal ID and database required.' });
+    }
+
+    const goal = await SavingsGoal.findOne({ _id: id, user: userId, status: { $ne: 'archived' } });
+    if (!goal) {
+      return res.status(404).json({ success: false, message: 'Savings goal not found.' });
+    }
+
+    const title = (goalName || name || '').trim();
+    if (title) goal.goalName = title;
+    if (targetAmount !== undefined && Number(targetAmount) > 0) {
+      goal.targetAmount = fromPaise(toPaise(targetAmount));
+    }
+    if (category) goal.category = category;
+    if (targetDate !== undefined) {
+      goal.targetDate = targetDate ? new Date(targetDate) : null;
+    }
+    if (notes !== undefined) goal.notes = String(notes).trim();
+
+    goal.status = toPaise(goal.currentAmount) >= toPaise(goal.targetAmount) ? 'completed' : 'in_progress';
+    await goal.save();
+
+    res.status(200).json({
+      success: true,
+      message: 'Savings goal updated successfully.',
+      savingsGoal: {
+        ...goal.toObject(),
+        percentage: pctOf(goal.currentAmount, goal.targetAmount, true),
+        remainingAmount: Math.max(0, subtractAmounts(goal.targetAmount, goal.currentAmount)),
+      },
+    });
+  } catch (err) {
+    console.error('[Planning] updateSavingsGoal error:', err);
+    res.status(500).json({ success: false, message: 'Failed to update savings goal.' });
+  }
+};
+
 const addGoalContribution = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
     const { id } = req.params;
     const { amount, notes, accountId } = req.body;
 
-    const contributionAmount = Number(amount);
+    const contributionAmount = fromPaise(toPaise(amount));
     if (!contributionAmount || contributionAmount <= 0) {
       return res.status(400).json({ success: false, message: 'Valid contribution amount is required.' });
     }
@@ -559,24 +660,71 @@ const addGoalContribution = async (req, res) => {
       return res.status(200).json({ success: true, savingsGoal: updated, isDbConnected: false });
     }
 
-    const goal = await SavingsGoal.findOne({ _id: id, user: userId });
+    const goal = await SavingsGoal.findOne({ _id: id, user: userId, status: { $ne: 'archived' } });
     if (!goal) return res.status(404).json({ success: false, message: 'Savings goal not found.' });
 
-    goal.currentAmount += contributionAmount;
+    let validAccountId = null;
+    if (accountId && mongoose.isValidObjectId(accountId)) {
+      const acc = await Account.findOne({ _id: accountId, user: userId, status: 'active' });
+      if (!acc) {
+        return res.status(404).json({ success: false, message: 'Source account not found.' });
+      }
+      const nextBalPaise = toPaise(acc.currentBalance || 0) - toPaise(contributionAmount);
+      if (nextBalPaise < 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient balance in ${acc.accountName} for this goal deposit.`,
+        });
+      }
+      acc.currentBalance = fromPaise(nextBalPaise);
+      acc.currentBalancePaise = nextBalPaise;
+      await acc.save();
+      validAccountId = acc._id;
+    }
+
+    const prevCompleted = goal.status === 'completed';
+    goal.currentAmount = addAmounts(goal.currentAmount || 0, contributionAmount);
     goal.contributions.push({
       amount: contributionAmount,
       date: new Date(),
       notes: notes || 'Contribution deposit',
-      accountId: accountId || null,
+      accountId: validAccountId,
     });
 
-    if (goal.currentAmount >= goal.targetAmount) {
+    const isNowCompleted = toPaise(goal.currentAmount) >= toPaise(goal.targetAmount);
+    if (isNowCompleted) {
       goal.status = 'completed';
     }
 
     await goal.save();
 
-    res.status(200).json({ success: true, savingsGoal: goal, message: `Deposited ₹${contributionAmount.toLocaleString('en-IN')}!`, isDbConnected: true });
+    if (isNowCompleted && !prevCompleted) {
+      const ownerUser = await User.findById(userId).select('pushToken notificationPreferences');
+      await createInAppNotificationSafe({
+        userObj: ownerUser,
+        payload: {
+          user: userId,
+          title: `Goal Achieved: ${goal.goalName}!`,
+          message: `Congratulations! You reached your savings target of ₹${Number(goal.targetAmount).toLocaleString('en-IN')} for "${goal.goalName}".`,
+          type: 'goal_completed',
+          relatedId: goal._id,
+          amount: goal.targetAmount,
+          deepLink: '/planning?tab=goals',
+          dedupeKey: `goal_done:${goal._id}`,
+        },
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      savingsGoal: {
+        ...goal.toObject(),
+        percentage: pctOf(goal.currentAmount, goal.targetAmount, true),
+        remainingAmount: Math.max(0, subtractAmounts(goal.targetAmount, goal.currentAmount)),
+      },
+      message: `Deposited ₹${contributionAmount.toLocaleString('en-IN')}!`,
+      isDbConnected: true,
+    });
   } catch (err) {
     console.error('[Planning] addGoalContribution error:', err);
     res.status(500).json({ success: false, message: 'Error recording contribution.' });
@@ -607,6 +755,7 @@ module.exports = {
   deleteBudget,
   getSavingsGoals,
   createSavingsGoal,
+  updateSavingsGoal,
   addGoalContribution,
   deleteSavingsGoal,
 };

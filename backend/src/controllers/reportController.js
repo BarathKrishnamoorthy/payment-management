@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Transaction = require('../models/Transaction');
 const RecurringPayment = require('../models/RecurringPayment');
 const Budget = require('../models/Budget');
+const SavingsGoal = require('../models/SavingsGoal');
 const fallbackStore = require('../utils/fallbackStore');
 const {
   resolveFamilyContext,
@@ -9,6 +10,10 @@ const {
   buildFamilyRecordScopeQuery,
   getDateRangeFromFilter,
 } = require('../utils/familyAuth');
+const { getBudgetPeriodWindow } = require('../services/notificationService');
+const { toPaise, fromPaise, addAmounts, subtractAmounts, pctOf } = require('../utils/money');
+
+const isOverallCategory = (cat) => ['overall', 'all', 'all categories'].includes(String(cat || '').trim().toLowerCase());
 
 const getReportAnalytics = async (req, res) => {
   try {
@@ -27,6 +32,7 @@ const getReportAnalytics = async (req, res) => {
     let baseQuery = { user: userId };
     let memberByUserId = new Map();
     let membersList = [];
+    let activeUserIdsForScope = [userId];
     let isFamilyScope = false;
 
     if (scope === 'family' || familyId) {
@@ -48,12 +54,14 @@ const getReportAnalytics = async (req, res) => {
       membersList = ctx.members;
       const maps = getFamilyMemberMaps(ctx.members);
       memberByUserId = maps.memberByUserId;
+      activeUserIdsForScope = maps.activeUserIds;
 
       let targetUserId = null;
       if (memberId && memberId !== 'all') {
         const m = maps.memberById.get(String(memberId));
         if (!m) return res.status(404).json({ success: false, message: 'Family member not found.' });
         targetUserId = m.userId;
+        activeUserIdsForScope = targetUserId ? [targetUserId] : [];
       }
 
       baseQuery = buildFamilyRecordScopeQuery(ctx.workspace._id, maps.activeUserIds, targetUserId);
@@ -106,7 +114,7 @@ const getReportAnalytics = async (req, res) => {
     }
 
     matchedTxs.forEach((tx) => {
-      const amt = Number(tx.amount) || 0;
+      const amt = tx.amountPaise > 0 ? fromPaise(tx.amountPaise) : fromPaise(toPaise(tx.amount));
       const d = new Date(tx.date);
       const ymKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       const yrKey = String(d.getFullYear());
@@ -121,15 +129,15 @@ const getReportAnalytics = async (req, res) => {
       const mem = isFamilyScope ? memberByUserId.get(String(tx.user)) : null;
 
       if (tx.type === 'credit') {
-        totalIncome += amt;
+        totalIncome = addAmounts(totalIncome, amt);
         incomeCount++;
         const cat = tx.category || 'General Income';
         if (!incCatMap[cat]) incCatMap[cat] = { total: 0, count: 0 };
-        incCatMap[cat].total += amt;
+        incCatMap[cat].total = addAmounts(incCatMap[cat].total, amt);
         incCatMap[cat].count += 1;
 
-        monthlyMap[ymKey].income += amt;
-        yearlyMap[yrKey].income += amt;
+        monthlyMap[ymKey].income = addAmounts(monthlyMap[ymKey].income, amt);
+        yearlyMap[yrKey].income = addAmounts(yearlyMap[yrKey].income, amt);
 
         if (isFamilyScope && mem) {
           const entry = memberIncomeMap.get(String(mem._id)) || {
@@ -142,20 +150,20 @@ const getReportAnalytics = async (req, res) => {
             totalIncome: 0,
             count: 0,
           };
-          entry.totalIncome += amt;
+          entry.totalIncome = addAmounts(entry.totalIncome, amt);
           entry.count += 1;
           memberIncomeMap.set(String(mem._id), entry);
         }
       } else if (tx.type === 'debit') {
-        totalExpense += amt;
+        totalExpense = addAmounts(totalExpense, amt);
         expenseCount++;
         const cat = tx.category || 'General Expense';
         if (!expCatMap[cat]) expCatMap[cat] = { total: 0, count: 0 };
-        expCatMap[cat].total += amt;
+        expCatMap[cat].total = addAmounts(expCatMap[cat].total, amt);
         expCatMap[cat].count += 1;
 
-        monthlyMap[ymKey].expense += amt;
-        yearlyMap[yrKey].expense += amt;
+        monthlyMap[ymKey].expense = addAmounts(monthlyMap[ymKey].expense, amt);
+        yearlyMap[yrKey].expense = addAmounts(yearlyMap[yrKey].expense, amt);
 
         if (isFamilyScope && mem) {
           const entry = memberExpenseMap.get(String(mem._id)) || {
@@ -168,7 +176,7 @@ const getReportAnalytics = async (req, res) => {
             totalExpense: 0,
             count: 0,
           };
-          entry.totalExpense += amt;
+          entry.totalExpense = addAmounts(entry.totalExpense, amt);
           entry.count += 1;
           memberExpenseMap.set(String(mem._id), entry);
         }
@@ -176,21 +184,21 @@ const getReportAnalytics = async (req, res) => {
     });
 
     Object.values(monthlyMap).forEach((m) => {
-      m.savings = m.income - m.expense;
+      m.savings = subtractAmounts(m.income, m.expense);
     });
     Object.values(yearlyMap).forEach((y) => {
-      y.savings = y.income - y.expense;
+      y.savings = subtractAmounts(y.income, y.expense);
     });
 
-    const netSavings = totalIncome - totalExpense;
-    const savingsRate = totalIncome > 0 ? Number(((netSavings / totalIncome) * 100).toFixed(1)) : 0;
+    const netSavings = subtractAmounts(totalIncome, totalExpense);
+    const savingsRate = totalIncome > 0 ? Number(((toPaise(netSavings) / toPaise(totalIncome)) * 100).toFixed(1)) : 0;
 
     const expenseCategories = Object.entries(expCatMap)
       .map(([cat, v]) => ({
         category: cat,
         total: v.total,
         count: v.count,
-        percentage: totalExpense > 0 ? ((v.total / totalExpense) * 100).toFixed(1) : '0',
+        percentage: totalExpense > 0 ? ((toPaise(v.total) / toPaise(totalExpense)) * 100).toFixed(1) : '0',
       }))
       .sort((a, b) => b.total - a.total);
 
@@ -199,27 +207,27 @@ const getReportAnalytics = async (req, res) => {
         category: cat,
         total: v.total,
         count: v.count,
-        percentage: totalIncome > 0 ? ((v.total / totalIncome) * 100).toFixed(1) : '0',
+        percentage: totalIncome > 0 ? ((toPaise(v.total) / toPaise(totalIncome)) * 100).toFixed(1) : '0',
       }))
       .sort((a, b) => b.total - a.total);
 
     const memberIncomeReport = Array.from(memberIncomeMap.values())
       .map((m) => ({
         ...m,
-        percentage: totalIncome > 0 ? Number(((m.totalIncome / totalIncome) * 100).toFixed(1)) : 0,
+        percentage: totalIncome > 0 ? Number(((toPaise(m.totalIncome) / toPaise(totalIncome)) * 100).toFixed(1)) : 0,
       }))
       .sort((a, b) => b.totalIncome - a.totalIncome);
 
     const memberExpenseReport = Array.from(memberExpenseMap.values())
       .map((m) => ({
         ...m,
-        percentage: totalExpense > 0 ? Number(((m.totalExpense / totalExpense) * 100).toFixed(1)) : 0,
+        percentage: totalExpense > 0 ? Number(((toPaise(m.totalExpense) / toPaise(totalExpense)) * 100).toFixed(1)) : 0,
       }))
       .sort((a, b) => b.totalExpense - a.totalExpense);
 
     // Recurring payment report
     const recurringDocs = await RecurringPayment.find({ ...baseQuery, status: 'Active' }).sort({ nextDueDate: 1 });
-    const recurringCommitments = recurringDocs.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+    const recurringCommitments = recurringDocs.reduce((sum, r) => addAmounts(sum, r.amount || 0), 0);
     const recurringReport = {
       totalAmount: recurringCommitments,
       count: recurringDocs.length,
@@ -233,13 +241,14 @@ const getReportAnalytics = async (req, res) => {
           amount: r.amount,
           nextDueDate: r.nextDueDate,
           status: r.status,
-          memberName: mem ? mem.fullName : (req.user?.name || 'You'),
+          memberName: mem ? mem.fullName : req.user?.name || 'You',
         };
       }),
     };
 
-    // Budget utilization report
+    // Budget utilization report (correctly handles Overall/All, daily, weekly, monthly, yearly)
     const now = new Date();
+    const tz = req.user?.smsPreferences?.timezone || process.env.APP_TIMEZONE || 'Asia/Kolkata';
     const targetMonth = now.getMonth() + 1;
     const targetYear = now.getFullYear();
     const budgetDocs = await Budget.find({
@@ -248,6 +257,8 @@ const getReportAnalytics = async (req, res) => {
         { status: 'active' },
         {
           $or: [
+            { period: 'daily' },
+            { period: 'weekly' },
             { period: 'monthly', month: targetMonth, year: targetYear },
             { period: 'yearly', year: targetYear },
           ],
@@ -255,47 +266,68 @@ const getReportAnalytics = async (req, res) => {
       ],
     });
 
-    const startOfMonth = new Date(targetYear, targetMonth - 1, 1, 0, 0, 0, 0);
-    const endOfMonth = new Date(targetYear, targetMonth, 0, 23, 59, 59, 999);
-    const budgetUserIds = Array.from(new Set(budgetDocs.map((b) => b.user)));
-    const budgetSpendAgg = budgetUserIds.length > 0
-      ? await Transaction.aggregate([
-          {
-            $match: {
-              user: { $in: budgetUserIds },
-              type: 'debit',
-              date: { $gte: startOfMonth, $lte: endOfMonth },
-            },
-          },
-          { $group: { _id: { user: '$user', category: '$category' }, spent: { $sum: '$amount' } } },
-        ])
-      : [];
-
-    const bSpendMap = {};
-    budgetSpendAgg.forEach((a) => {
-      bSpendMap[`${String(a._id.user)}::${a._id.category}`] = a.spent;
-    });
-
     let totalBudgetAmount = 0;
     let totalBudgetSpent = 0;
-    const budgetItems = budgetDocs.map((b) => {
+    const budgetItems = [];
+
+    for (const b of budgetDocs) {
+      const win = getBudgetPeriodWindow(b, now, tz);
+      if (!win.matches) continue;
+      const match = {
+        user: new mongoose.Types.ObjectId(String(b.user)),
+        type: 'debit',
+        date: { $gte: win.start, $lte: win.end },
+      };
+      if (!isOverallCategory(b.category)) {
+        match.category = b.category;
+      }
+      const agg = await Transaction.aggregate([
+        { $match: match },
+        { $group: { _id: null, total: { $sum: '$amount' }, totalPaise: { $sum: '$amountPaise' } } },
+      ]);
+      const spent = agg[0] ? (agg[0].totalPaise > 0 ? fromPaise(agg[0].totalPaise) : fromPaise(toPaise(agg[0].total))) : 0;
+      const bAmt = fromPaise(toPaise(b.amount));
+      const rem = Math.max(0, subtractAmounts(bAmt, spent));
+      const pct = pctOf(spent, bAmt, true);
+      totalBudgetAmount = addAmounts(totalBudgetAmount, bAmt);
+      totalBudgetSpent = addAmounts(totalBudgetSpent, spent);
       const mem = isFamilyScope ? memberByUserId.get(String(b.user)) : null;
-      const spent = bSpendMap[`${String(b.user)}::${b.category}`] || 0;
-      const rem = Math.max(0, b.amount - spent);
-      const pct = b.amount > 0 ? Math.min(100, Math.round((spent / b.amount) * 100)) : 0;
-      totalBudgetAmount += b.amount;
-      totalBudgetSpent += spent;
-      return {
+
+      budgetItems.push({
         _id: b._id,
         name: b.name || `${b.category} Budget`,
         category: b.category,
         period: b.period,
-        amount: b.amount,
+        amount: bAmt,
         spent,
         remaining: rem,
         percentage: pct,
-        isOverBudget: spent > b.amount,
-        memberName: mem ? mem.fullName : (req.user?.name || 'You'),
+        isOverBudget: toPaise(spent) > toPaise(bAmt),
+        memberName: mem ? mem.fullName : req.user?.name || 'You',
+      });
+    }
+
+    // Savings Goals report
+    const goalFilter = activeUserIdsForScope.length > 0
+      ? { user: { $in: activeUserIdsForScope }, status: { $ne: 'archived' } }
+      : { user: userId, status: { $ne: 'archived' } };
+    const goalDocs = await SavingsGoal.find(goalFilter).sort({ createdAt: -1 });
+    let totalGoalTarget = 0;
+    let totalGoalSaved = 0;
+    const goalItems = goalDocs.map((g) => {
+      totalGoalTarget = addAmounts(totalGoalTarget, g.targetAmount || 0);
+      totalGoalSaved = addAmounts(totalGoalSaved, g.currentAmount || 0);
+      const mem = isFamilyScope ? memberByUserId.get(String(g.user)) : null;
+      return {
+        _id: g._id,
+        goalName: g.goalName,
+        category: g.category,
+        targetAmount: g.targetAmount,
+        currentAmount: g.currentAmount,
+        percentage: pctOf(g.currentAmount, g.targetAmount, true),
+        status: g.status,
+        targetDate: g.targetDate,
+        memberName: mem ? mem.fullName : req.user?.name || 'You',
       };
     });
 
@@ -322,9 +354,17 @@ const getReportAnalytics = async (req, res) => {
       budgetReport: {
         totalBudget: totalBudgetAmount,
         totalSpent: totalBudgetSpent,
-        remaining: Math.max(0, totalBudgetAmount - totalBudgetSpent),
-        utilizationPercentage: totalBudgetAmount > 0 ? Math.min(100, Math.round((totalBudgetSpent / totalBudgetAmount) * 100)) : 0,
+        remaining: Math.max(0, subtractAmounts(totalBudgetAmount, totalBudgetSpent)),
+        utilizationPercentage: pctOf(totalBudgetSpent, totalBudgetAmount, true),
         items: budgetItems,
+      },
+      savingsReport: {
+        totalTarget: totalGoalTarget,
+        totalSaved: totalGoalSaved,
+        progressPercentage: pctOf(totalGoalSaved, totalGoalTarget, true),
+        activeCount: goalItems.filter((g) => g.status === 'in_progress').length,
+        completedCount: goalItems.filter((g) => g.status === 'completed').length,
+        items: goalItems,
       },
       trendData,
       monthlyReport: trendData,

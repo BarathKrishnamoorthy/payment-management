@@ -42,6 +42,56 @@ const userSchema = new mongoose.Schema(
     otpExpiry: {
       type: Date,
     },
+    otpAttempts: {
+      type: Number,
+      default: 0,
+    },
+    otpLockedUntil: {
+      type: Date,
+      default: null,
+    },
+    otpLastSentAt: {
+      type: Date,
+      default: null,
+    },
+    otpSendCount: {
+      type: Number,
+      default: 0,
+    },
+    otpSendWindowStart: {
+      type: Date,
+      default: null,
+    },
+    language: {
+      type: String,
+      enum: ['en', 'ta', 'hi', 'te', 'kn', 'ml'],
+      default: 'en',
+    },
+    themePreference: {
+      type: String,
+      enum: ['light', 'dark', 'system'],
+      default: 'light',
+    },
+    customCategories: {
+      income: { type: [String], default: [] },
+      expense: { type: [String], default: [] },
+    },
+    notificationPreferences: {
+      inAppEnabled: { type: Boolean, default: true },
+      pushEnabled: { type: Boolean, default: true },
+      budget50Alert: { type: Boolean, default: true },
+      budget80Alert: { type: Boolean, default: true },
+      budget100Alert: { type: Boolean, default: true },
+      overdueReminders: { type: Boolean, default: true },
+    },
+    privacySettings: {
+      shareIncomeWithFamily: { type: Boolean, default: true },
+      shareExpensesWithFamily: { type: Boolean, default: true },
+      shareTransactionsWithFamily: { type: Boolean, default: true },
+      shareBudgetsWithFamily: { type: Boolean, default: true },
+      shareRecurringWithFamily: { type: Boolean, default: true },
+      shareSavingsWithFamily: { type: Boolean, default: false },
+    },
     isPhoneVerified: {
       type: Boolean,
       default: true,

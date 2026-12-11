@@ -16,7 +16,12 @@ import { AccountsPage } from './pages/AccountsPage';
 import { FamilyPage } from './pages/FamilyPage';
 import { PlanningPage } from './pages/PlanningPage';
 import { LoansPage } from './pages/LoansPage';
+import { AssistantPage } from './pages/AssistantPage';
+import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
+import { AccountDeletionPage } from './pages/AccountDeletionPage';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { useOffline } from './context/OfflineContext';
+import { useLanguage } from './context/LanguageContext';
 import { AdminProtectedRoute } from './components/admin/AdminProtectedRoute';
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
@@ -56,6 +61,8 @@ const PublicRoute = ({ children }) => {
 // Main Authenticated Application Layout
 const AppLayout = ({ children, activeModule }) => {
   const { isAuthenticated, user } = useAuth();
+  const { isOnline, pendingCount, syncing, syncNow } = useOffline();
+  const { t } = useLanguage();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -105,6 +112,24 @@ const AppLayout = ({ children, activeModule }) => {
     }
   };
 
+  const handleDeleteNotification = async (id) => {
+    try {
+      await api.deleteNotification(id);
+      fetchNotifications();
+    } catch (e) {
+      console.warn(e);
+    }
+  };
+
+  const handleClearNotifications = async (scope = 'read') => {
+    try {
+      await api.clearNotifications(scope);
+      fetchNotifications();
+    } catch (e) {
+      console.warn(e);
+    }
+  };
+
   const handleAcceptInvitationFromDrawer = async (invitationId) => {
     try {
       await api.acceptFamilyInvitation(invitationId);
@@ -142,6 +167,26 @@ const AppLayout = ({ children, activeModule }) => {
         isMobileMenuOpen={isMobileSidebarOpen}
         onToggleMobileMenu={() => setIsMobileSidebarOpen((prev) => !prev)}
       />
+
+      {/* Offline / Pending Sync Banner */}
+      {(!isOnline || pendingCount > 0) && (
+        <div className={`px-4 py-2 text-xs font-semibold flex items-center justify-between gap-3 ${!isOnline ? 'bg-amber-50 text-amber-900 border-b border-amber-200' : 'bg-purple-50 text-brand-800 border-b border-purple-200'}`}>
+          <span>
+            {!isOnline
+              ? t('common.offlineBanner', 'Offline Mode — New transactions are saved locally and will sync automatically when online.')
+              : `${pendingCount} offline transaction(s) queued for synchronization.`}
+          </span>
+          {isOnline && pendingCount > 0 && (
+            <button
+              onClick={syncNow}
+              disabled={syncing}
+              className="px-3 py-1 rounded-full bg-brand-600 text-white text-[11px] font-bold disabled:opacity-50"
+            >
+              {syncing ? 'Syncing...' : t('common.syncNow', 'Sync Now')}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main Container: Sidebar + Content */}
       <div className="flex-1 flex w-full relative z-10">
@@ -183,6 +228,9 @@ const AppLayout = ({ children, activeModule }) => {
         unreadCount={unreadCount}
         onMarkRead={handleMarkRead}
         onMarkAllRead={handleMarkAllRead}
+        onDeleteNotification={handleDeleteNotification}
+        onClearNotifications={handleClearNotifications}
+        onNavigateToPath={(path) => navigate(path)}
         onNavigateToRecurring={() => navigate('/recurring')}
         onNavigateToFamily={() => navigate('/family')}
         onAcceptInvitation={handleAcceptInvitationFromDrawer}
@@ -322,6 +370,19 @@ export function App() {
           </ProtectedRoute>
         }
       />
+
+      <Route
+        path="/assistant"
+        element={
+          <ProtectedRoute moduleKey="assistant">
+            <AssistantPage />
+          </ProtectedRoute>
+        }
+      />
+
+      {/* Public Play Store Compliance Routes */}
+      <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+      <Route path="/delete-account" element={<AccountDeletionPage />} />
 
       {/* 5. Centralized Admin Portal Routes */}
       <Route path="/admin/login" element={<AdminLoginPage />} />

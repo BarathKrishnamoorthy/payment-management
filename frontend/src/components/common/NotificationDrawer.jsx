@@ -9,8 +9,10 @@ import {
   CheckCheck,
   Users,
   UserCheck,
-  UserX
+  UserX,
+  Trash2,
 } from 'lucide-react';
+import { useLanguage } from '../../context/LanguageContext';
 
 export const NotificationDrawer = ({
   isOpen,
@@ -19,11 +21,15 @@ export const NotificationDrawer = ({
   unreadCount = 0,
   onMarkRead,
   onMarkAllRead,
+  onDeleteNotification,
+  onClearNotifications,
+  onNavigateToPath,
   onNavigateToRecurring,
   onNavigateToFamily,
   onAcceptInvitation,
   onRejectInvitation,
 }) => {
+  const { t, formatDate } = useLanguage();
   const [busyInvId, setBusyInvId] = useState(null);
   const [confirmReject, setConfirmReject] = useState(null);
 
@@ -50,6 +56,28 @@ export const NotificationDrawer = ({
     }
   };
 
+  const navigateByAlert = (item) => {
+    if (item.deepLink && onNavigateToPath) {
+      onNavigateToPath(item.deepLink);
+      onClose();
+      return;
+    }
+    if ((item.type === 'due_today' || item.type === 'upcoming_due' || item.type === 'overdue_payment') && onNavigateToRecurring) {
+      onNavigateToRecurring();
+      onClose();
+      return;
+    }
+    if (item.type?.startsWith('budget_') || item.type === 'goal_completed') {
+      if (onNavigateToPath) onNavigateToPath('/planning');
+      onClose();
+      return;
+    }
+    if (item.type?.startsWith('family_') && onNavigateToFamily) {
+      onNavigateToFamily();
+      onClose();
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 overflow-hidden">
       <div
@@ -59,15 +87,15 @@ export const NotificationDrawer = ({
       <div className="fixed inset-y-0 right-0 max-w-full flex pl-4 sm:pl-10">
         <div className="w-screen max-w-md bg-white shadow-2xl flex flex-col max-h-screen">
           {/* Header */}
-          <div className="p-4 sm:p-5 bg-gradient-to-r from-brand-700 via-brand-600 to-brand-800 text-white flex items-center justify-between gap-2">
+          <div className="p-4 sm:p-5 bg-brand-700 text-white flex items-center justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-white/20 backdrop-blur flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
                 <Bell className="w-5 h-5 text-white" />
               </div>
               <div className="min-w-0">
-                <h3 className="text-base font-bold text-white truncate">Notifications</h3>
+                <h3 className="text-base font-bold text-white truncate">{t('notifications.title', 'Notifications')}</h3>
                 <p className="text-xs text-brand-100 truncate">
-                  {unreadCount > 0 ? `${unreadCount} unread alerts` : 'All caught up!'}
+                  {unreadCount > 0 ? `${unreadCount} unread alerts` : t('notifications.empty', 'All caught up!')}
                 </p>
               </div>
             </div>
@@ -83,15 +111,26 @@ export const NotificationDrawer = ({
           {/* Subheader controls */}
           <div className="px-4 sm:px-5 py-3 bg-brand-50/60 border-b border-brand-100 flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-brand-900">Alerts & Invitations</span>
-            {unreadCount > 0 && (
-              <button
-                onClick={onMarkAllRead}
-                className="text-xs font-semibold text-brand-700 hover:text-brand-900 flex items-center gap-1 hover:underline shrink-0"
-              >
-                <CheckCheck className="w-3.5 h-3.5" />
-                Mark all as read
-              </button>
-            )}
+            <div className="flex items-center gap-3 shrink-0">
+              {unreadCount > 0 && (
+                <button
+                  onClick={onMarkAllRead}
+                  className="text-xs font-semibold text-brand-700 hover:text-brand-900 flex items-center gap-1 hover:underline"
+                >
+                  <CheckCheck className="w-3.5 h-3.5" />
+                  {t('notifications.markAllRead', 'Mark all read')}
+                </button>
+              )}
+              {notifications.some((n) => n.isRead) && onClearNotifications && (
+                <button
+                  onClick={() => onClearNotifications('read')}
+                  className="text-xs font-semibold text-slate-500 hover:text-rose-600 flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {t('notifications.clearRead', 'Clear read')}
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Rejection Confirmation Inline Banner */}
@@ -108,7 +147,7 @@ export const NotificationDrawer = ({
                   onClick={() => setConfirmReject(null)}
                   className="px-3 py-1 rounded-lg bg-white border border-slate-200 text-xs font-bold text-slate-600"
                 >
-                  Cancel
+                  {t('common.cancel', 'Cancel')}
                 </button>
                 <button
                   onClick={handleRejectConfirmed}
@@ -126,17 +165,17 @@ export const NotificationDrawer = ({
             {notifications.length === 0 ? (
               <div className="h-64 flex flex-col items-center justify-center text-center p-6 text-slate-400">
                 <Bell className="w-12 h-12 text-slate-200 mb-2 stroke-[1.5]" />
-                <p className="text-sm font-semibold text-slate-600">No notifications yet</p>
+                <p className="text-sm font-semibold text-slate-600">{t('notifications.empty', 'No notifications yet')}</p>
                 <p className="text-xs text-slate-400 mt-1">
-                  Family invitations, payment alerts, and budget notifications appear here.
+                  Family invitations, payment alerts, savings milestones, and budget alerts appear here.
                 </p>
               </div>
             ) : (
               notifications.map((item) => {
-                const isDueToday = item.type === 'due_today';
-                const isUpcoming = item.type === 'upcoming_due';
+                const isDueToday = item.type === 'due_today' || item.type === 'overdue_payment' || item.type === 'budget_exceeded';
+                const isUpcoming = item.type === 'upcoming_due' || item.type === 'budget_80_alert' || item.type === 'budget_50_alert';
                 const isFamilyInv = item.type === 'family_invitation';
-                const isInvAccepted = item.type === 'family_invitation_accepted';
+                const isInvAccepted = item.type === 'family_invitation_accepted' || item.type === 'goal_completed';
                 const isInvRejected = item.type === 'family_invitation_rejected';
                 const meta = item.metadata || {};
                 const invId = meta.invitationId || item.invitationId || item.relatedId;
@@ -152,7 +191,7 @@ export const NotificationDrawer = ({
                           : isFamilyInv
                           ? 'bg-purple-50/80 border-purple-200 shadow-sm'
                           : 'bg-brand-50/60 border-brand-200 shadow-sm'
-                        : 'bg-white border-slate-100 opacity-85'
+                        : 'bg-white border-slate-100 opacity-90'
                     }`}
                   >
                     <div className="flex items-start gap-3">
@@ -185,16 +224,24 @@ export const NotificationDrawer = ({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-start justify-between gap-2">
                           <h4 className="text-xs font-bold text-slate-800 break-words">{item.title}</h4>
-                          <span className="text-[10px] text-slate-400 shrink-0">
-                            {new Date(item.createdAt).toLocaleDateString([], {
-                              month: 'short',
-                              day: 'numeric',
-                            })}
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[10px] text-slate-400">
+                              {formatDate(item.createdAt, { month: 'short', day: 'numeric' })}
+                            </span>
+                            {onDeleteNotification && (
+                              <button
+                                onClick={() => onDeleteNotification(item._id)}
+                                className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                                title="Delete notification"
+                                aria-label="Delete notification"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <p className="text-xs text-slate-600 mt-1 leading-relaxed break-words">{item.message}</p>
 
-                        {/* Family Invitation Structured Details & Actions */}
                         {isFamilyInv && (
                           <div className="mt-2.5 p-2.5 rounded-xl bg-white border border-purple-100 text-[11px] space-y-1">
                             {meta.familyName && (
@@ -240,7 +287,7 @@ export const NotificationDrawer = ({
                                   className="flex-1 px-2.5 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-[11px] font-bold flex items-center justify-center gap-1 disabled:opacity-50"
                                 >
                                   <UserCheck className="w-3.5 h-3.5" />
-                                  <span>{busyInvId === invId ? 'Joining...' : 'Accept'}</span>
+                                  <span>{busyInvId === invId ? 'Joining...' : t('notifications.accept', 'Accept')}</span>
                                 </button>
                                 <button
                                   onClick={() =>
@@ -253,7 +300,7 @@ export const NotificationDrawer = ({
                                   className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 text-[11px] font-bold flex items-center justify-center gap-1 disabled:opacity-50"
                                 >
                                   <UserX className="w-3.5 h-3.5" />
-                                  <span>Reject</span>
+                                  <span>{t('notifications.reject', 'Reject')}</span>
                                 </button>
                               </div>
                             )}
@@ -261,27 +308,17 @@ export const NotificationDrawer = ({
                         )}
 
                         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                          {(isDueToday || isUpcoming) && item.relatedId && onNavigateToRecurring && (
+                          {(item.deepLink ||
+                            isDueToday ||
+                            isUpcoming ||
+                            item.type?.startsWith('budget_') ||
+                            item.type === 'goal_completed' ||
+                            item.type?.startsWith('family_')) && (
                             <button
-                              onClick={() => {
-                                onNavigateToRecurring();
-                                onClose();
-                              }}
+                              onClick={() => navigateByAlert(item)}
                               className="text-xs font-semibold text-brand-700 hover:text-brand-900 underline"
                             >
-                              View in Recurring Payments &rarr;
-                            </button>
-                          )}
-
-                          {(isFamilyInv || isInvAccepted || isInvRejected) && onNavigateToFamily && (
-                            <button
-                              onClick={() => {
-                                onNavigateToFamily();
-                                onClose();
-                              }}
-                              className="text-xs font-semibold text-brand-700 hover:text-brand-900 underline"
-                            >
-                              Open Family Center &rarr;
+                              Open Module &rarr;
                             </button>
                           )}
 

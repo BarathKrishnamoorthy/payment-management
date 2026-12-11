@@ -64,8 +64,11 @@ export const AdminLoginPage = () => {
   };
 
   const handleQuickFill = () => {
+    if (!import.meta.env.DEV) return;
     setEmail('admin@erm.com');
-    setPassword('Admin@123456');
+    if (import.meta.env.VITE_DEV_ADMIN_PASSWORD) {
+      setPassword(import.meta.env.VITE_DEV_ADMIN_PASSWORD);
+    }
     setError('');
   };
 
@@ -156,23 +159,25 @@ export const AdminLoginPage = () => {
         {/* Login Card */}
         <div className="bg-white rounded-3xl shadow-2xl p-7 sm:p-9 border border-brand-100 relative">
           
-          {/* Quick Demo Pre-Fill Banner */}
-          <div className="mb-5 p-3 rounded-2xl bg-purple-50/80 border border-purple-200/80 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-brand-700" />
-              <div className="text-left">
-                <p className="text-xs font-bold text-slate-800">Super Admin Demo</p>
-                <p className="text-[10px] text-slate-500">admin@erm.com</p>
+          {/* Quick Demo Pre-Fill Banner (Development Only) */}
+          {import.meta.env.DEV && (
+            <div className="mb-5 p-3 rounded-2xl bg-purple-50/80 border border-purple-200/80 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-brand-700" />
+                <div className="text-left">
+                  <p className="text-xs font-bold text-slate-800">Local Admin Dev Helper</p>
+                  <p className="text-[10px] text-slate-500">admin@erm.com</p>
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={handleQuickFill}
+                className="text-xs font-bold text-white bg-brand-700 hover:bg-brand-800 px-3 py-1.5 rounded-xl transition-all shadow-purple-xs"
+              >
+                Fill Email
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={handleQuickFill}
-              className="text-xs font-bold text-white bg-brand-700 hover:bg-brand-800 px-3 py-1.5 rounded-xl transition-all shadow-purple-xs"
-            >
-              Fill Credentials
-            </button>
-          </div>
+          )}
 
           {error && (
             <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">

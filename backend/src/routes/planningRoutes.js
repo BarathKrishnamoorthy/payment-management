@@ -8,6 +8,7 @@ const {
   deleteBudget,
   getSavingsGoals,
   createSavingsGoal,
+  updateSavingsGoal,
   addGoalContribution,
   deleteSavingsGoal,
 } = require('../controllers/planningController');
@@ -27,6 +28,7 @@ router.route('/savings-goals')
   .get(getSavingsGoals)
   .post(createSavingsGoal);
 
+router.put('/savings-goals/:id', updateSavingsGoal);
 router.post('/savings-goals/:id/contributions', addGoalContribution);
 router.delete('/savings-goals/:id', deleteSavingsGoal);
 

@@ -1,11 +1,12 @@
 {
   "expo": {
-    "name": "ERM - Every Rupee Matters",
+    "name": "ERM – Every Rupee Matters",
     "slug": "erm-payment-management",
+    "scheme": "erm",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
@@ -14,11 +15,12 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.rbpayment.management",
+      "buildNumber": "1",
       "infoPlist": {
         "UIBackgroundModes": [
           "remote-notification"
         ],
-        "NSCameraUsageDescription": "RB Payment requires camera access to attach receipts and invoices."
+        "NSCameraUsageDescription": "ERM requires camera access to attach receipts and invoices."
       }
     },
     "android": {
@@ -27,14 +29,43 @@
         "backgroundColor": "#6B21A8"
       },
       "package": "com.rbpayment.management",
+      "versionCode": 1,
       "permissions": [
         "RECEIVE_BOOT_COMPLETED",
         "VIBRATE",
         "POST_NOTIFICATIONS",
-        "INTERNET"
+        "INTERNET",
+        "ACCESS_NETWORK_STATE"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "erm"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
       ]
     },
     "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "compileSdkVersion": 36,
+            "targetSdkVersion": 36,
+            "minSdkVersion": 24,
+            "enableProguardInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true
+          }
+        }
+      ],
       [
         "expo-notifications",
         {
@@ -45,12 +76,16 @@
           ]
         }
       ],
-      "expo-asset"
+      "expo-asset",
+      "expo-secure-store",
+      "expo-localization"
     ],
     "extra": {
       "eas": {
         "projectId": "rb-payment-management-uuid"
-      }
+      },
+      "privacyPolicyUrl": "https://frontend-phi-henna-0nw5qh5hd3.vercel.app/privacy-policy",
+      "accountDeletionUrl": "https://frontend-phi-henna-0nw5qh5hd3.vercel.app/delete-account"
     }
   }
 }

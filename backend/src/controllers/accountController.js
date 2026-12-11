@@ -2,10 +2,11 @@ const mongoose = require('mongoose');
 const Account = require('../models/Account');
 const Transaction = require('../models/Transaction');
 const fallbackStore = require('../utils/fallbackStore');
+const { toPaise, fromPaise, subtractAmounts, addAmounts } = require('../utils/money');
 
 const isDbReady = () => mongoose.connection.readyState === 1;
 
-// Get all accounts for current user/workspace
+// Get all accounts for current user/workspace with income/expense summaries
 const getAccounts = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
@@ -18,7 +19,7 @@ const getAccounts = async (req, res) => {
 
     let accounts = await Account.find({ user: userId, status: 'active' }).sort({ isDefault: -1, createdAt: -1 });
 
-    // Auto-create default Cash and Bank account if customer has none
+    // Auto-create default Cash account if customer has none
     if (accounts.length === 0) {
       const defaultCash = await Account.create({
         user: userId,
@@ -32,7 +33,47 @@ const getAccounts = async (req, res) => {
       accounts = [defaultCash];
     }
 
-    res.status(200).json({ success: true, accounts, isDbConnected: true });
+    // Aggregate account-wise income & expense
+    const accIds = accounts.map((a) => a._id);
+    const agg = await Transaction.aggregate([
+      {
+        $match: {
+          user: new mongoose.Types.ObjectId(String(userId)),
+          accountId: { $in: accIds },
+          type: { $in: ['credit', 'debit'] },
+        },
+      },
+      {
+        $group: {
+          _id: { accountId: '$accountId', type: '$type' },
+          totalPaise: { $sum: '$amountPaise' },
+          totalAmount: { $sum: '$amount' },
+          count: { $sum: 1 },
+        },
+      },
+    ]);
+
+    const statsByAcc = {};
+    agg.forEach((row) => {
+      const k = String(row._id.accountId);
+      if (!statsByAcc[k]) statsByAcc[k] = { totalIncome: 0, totalExpenses: 0, transactionCount: 0 };
+      const amt = row.totalPaise > 0 ? fromPaise(row.totalPaise) : fromPaise(toPaise(row.totalAmount));
+      if (row._id.type === 'credit') statsByAcc[k].totalIncome = addAmounts(statsByAcc[k].totalIncome, amt);
+      if (row._id.type === 'debit') statsByAcc[k].totalExpenses = addAmounts(statsByAcc[k].totalExpenses, amt);
+      statsByAcc[k].transactionCount += row.count || 0;
+    });
+
+    const enriched = accounts.map((acc) => {
+      const s = statsByAcc[String(acc._id)] || { totalIncome: 0, totalExpenses: 0, transactionCount: 0 };
+      return {
+        ...acc.toObject(),
+        totalIncome: s.totalIncome,
+        totalExpenses: s.totalExpenses,
+        transactionCount: s.transactionCount,
+      };
+    });
+
+    res.status(200).json({ success: true, accounts: enriched, isDbConnected: true });
   } catch (err) {
     console.error('[Account] getAccounts error:', err);
     res.status(500).json({ success: false, message: 'Server error retrieving accounts.' });
@@ -49,7 +90,10 @@ const createAccount = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Account name is required.' });
     }
 
-    const opBal = Number(openingBalance) || 0;
+    const opBal = fromPaise(toPaise(openingBalance || 0));
+    if (opBal < 0) {
+      return res.status(400).json({ success: false, message: 'Opening balance cannot be negative.' });
+    }
 
     const normalizedType = accountType ? String(accountType).toLowerCase() : 'savings';
 
@@ -105,17 +149,23 @@ const updateAccount = async (req, res) => {
       return res.status(200).json({ success: true, account: updated, isDbConnected: false });
     }
 
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid account ID.' });
+    }
+
     if (isDefault) {
       await Account.updateMany({ user: userId, _id: { $ne: id } }, { isDefault: false });
     }
 
     const account = await Account.findOneAndUpdate(
-      { _id: id, user: userId },
+      { _id: id, user: userId, status: 'active' },
       {
         ...(accountName ? { accountName: accountName.trim() } : {}),
         ...(accountType ? { accountType: String(accountType).toLowerCase() } : {}),
         ...(bankName !== undefined ? { bankName: bankName.trim() } : {}),
-        ...(accountNumber !== undefined ? { accountNumber: accountNumber.trim(), accountNumberLast4: accountNumber.trim().slice(-4) } : {}),
+        ...(accountNumber !== undefined
+          ? { accountNumber: accountNumber.trim(), accountNumberLast4: accountNumber.trim().slice(-4) }
+          : {}),
         ...(isDefault !== undefined ? { isDefault: Boolean(isDefault) } : {}),
       },
       { new: true }
@@ -129,13 +179,78 @@ const updateAccount = async (req, res) => {
   }
 };
 
+// GET Account History & Income/Expense/Transfer Breakdown
+const getAccountHistory = async (req, res) => {
+  try {
+    const userId = req.user ? req.user._id : 'demo-user-id';
+    const { id } = req.params;
+
+    if (!isDbReady()) {
+      return res.status(200).json({
+        success: true,
+        account: null,
+        summary: { totalIncome: 0, totalExpenses: 0, transfersCount: 0 },
+        transactions: [],
+        isDbConnected: false,
+      });
+    }
+
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid account ID.' });
+    }
+
+    const account = await Account.findOne({ _id: id, user: userId });
+    if (!account) {
+      return res.status(404).json({ success: false, message: 'Account not found.' });
+    }
+
+    const transactions = await Transaction.find({
+      user: userId,
+      $or: [{ accountId: account._id }, { toAccountId: account._id }],
+    })
+      .sort({ date: -1, createdAt: -1 })
+      .limit(100);
+
+    let totalIncomePaise = 0;
+    let totalExpensesPaise = 0;
+    let transfersCount = 0;
+
+    transactions.forEach((tx) => {
+      const p = tx.amountPaise || toPaise(tx.amount);
+      if (tx.type === 'credit' && String(tx.accountId) === String(account._id)) {
+        totalIncomePaise += p;
+      } else if (tx.type === 'debit' && String(tx.accountId) === String(account._id)) {
+        totalExpensesPaise += p;
+      } else if (tx.type === 'transfer') {
+        transfersCount++;
+      }
+    });
+
+    res.status(200).json({
+      success: true,
+      account,
+      summary: {
+        totalIncome: fromPaise(totalIncomePaise),
+        totalExpenses: fromPaise(totalExpensesPaise),
+        transfersCount,
+      },
+      transactions,
+      isDbConnected: true,
+    });
+  } catch (err) {
+    console.error('[Account] history error:', err);
+    res.status(500).json({ success: false, message: 'Failed to retrieve account history.' });
+  }
+};
+
 // Transfer between accounts (Excluded from Income & Expenses)
 const transferBetweenAccounts = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
     const { fromAccountId, toAccountId, amount, date, notes } = req.body;
 
-    const transferAmount = Number(amount);
+    const transferPaise = toPaise(amount);
+    const transferAmount = fromPaise(transferPaise);
     if (!fromAccountId || !toAccountId || !transferAmount || transferAmount <= 0) {
       return res.status(400).json({
         success: false,
@@ -170,14 +285,26 @@ const transferBetweenAccounts = async (req, res) => {
       });
     }
 
-    const fromAcc = await Account.findOne({ _id: fromAccountId, user: userId });
-    const toAcc = await Account.findOne({ _id: toAccountId, user: userId });
+    const fromAcc = await Account.findOne({ _id: fromAccountId, user: userId, status: 'active' });
+    const toAcc = await Account.findOne({ _id: toAccountId, user: userId, status: 'active' });
 
     if (!fromAcc || !toAcc) {
       return res.status(404).json({ success: false, message: 'Source or destination account not found.' });
     }
 
-    // 1. Debit Source Account
+    const fromPaiseBalance = toPaise(fromAcc.currentBalance || 0);
+    if (fromPaiseBalance < transferPaise) {
+      return res.status(400).json({
+        success: false,
+        message: `Insufficient balance in ${fromAcc.accountName}. Available: ₹${fromPaise(fromPaiseBalance).toLocaleString('en-IN')}.`,
+      });
+    }
+
+    // Update balances using exact integer minor units (paise)
+    const nextFromPaise = fromPaiseBalance - transferPaise;
+    const nextToPaise = toPaise(toAcc.currentBalance || 0) + transferPaise;
+
+    // 1. Debit Source Transfer entry
     await Transaction.create({
       user: userId,
       accountId: fromAcc._id,
@@ -185,13 +312,15 @@ const transferBetweenAccounts = async (req, res) => {
       type: 'transfer',
       transferGroupId,
       amount: transferAmount,
+      amountPaise: transferPaise,
       date: txDate,
       category: 'Transfer',
+      title: `Transfer to ${toAcc.accountName}`,
       reason: notes || `Transfer to ${toAcc.accountName}`,
       source: 'transfer',
     });
 
-    // 2. Credit Destination Account
+    // 2. Credit Destination Transfer entry
     await Transaction.create({
       user: userId,
       accountId: toAcc._id,
@@ -199,15 +328,18 @@ const transferBetweenAccounts = async (req, res) => {
       type: 'transfer',
       transferGroupId,
       amount: transferAmount,
+      amountPaise: transferPaise,
       date: txDate,
       category: 'Transfer',
+      title: `Transfer from ${fromAcc.accountName}`,
       reason: notes || `Transfer from ${fromAcc.accountName}`,
       source: 'transfer',
     });
 
-    // 3. Update account balances
-    fromAcc.currentBalance -= transferAmount;
-    toAcc.currentBalance += transferAmount;
+    fromAcc.currentBalance = fromPaise(nextFromPaise);
+    fromAcc.currentBalancePaise = nextFromPaise;
+    toAcc.currentBalance = fromPaise(nextToPaise);
+    toAcc.currentBalancePaise = nextToPaise;
     await fromAcc.save();
     await toAcc.save();
 
@@ -225,18 +357,56 @@ const transferBetweenAccounts = async (req, res) => {
   }
 };
 
-// Archive account
+// Archive / Delete account subject to transaction history & balance rules
 const archiveAccount = async (req, res) => {
   try {
     const userId = req.user ? req.user._id : 'demo-user-id';
     const { id } = req.params;
+    const force = req.query.force === 'true';
 
     if (!isDbReady()) {
       const ok = fallbackStore.archiveAccount(id, userId);
       return res.status(200).json({ success: ok, message: 'Account archived.' });
     }
 
-    await Account.findOneAndUpdate({ _id: id, user: userId }, { status: 'archived' });
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid account ID.' });
+    }
+
+    const account = await Account.findOne({ _id: id, user: userId, status: 'active' });
+    if (!account) {
+      return res.status(404).json({ success: false, message: 'Account not found.' });
+    }
+
+    const activeCount = await Account.countDocuments({ user: userId, status: 'active' });
+    if (activeCount <= 1) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot delete your only remaining active account.',
+      });
+    }
+
+    const balancePaise = toPaise(account.currentBalance || 0);
+    if (balancePaise !== 0 && !force) {
+      return res.status(400).json({
+        success: false,
+        message: `Account still has a balance of ₹${fromPaise(balancePaise).toLocaleString('en-IN')}. Please transfer funds out before removing.`,
+      });
+    }
+
+    account.status = 'archived';
+    const wasDefault = account.isDefault;
+    account.isDefault = false;
+    await account.save();
+
+    if (wasDefault) {
+      const replacement = await Account.findOne({ user: userId, status: 'active' }).sort({ createdAt: 1 });
+      if (replacement) {
+        replacement.isDefault = true;
+        await replacement.save();
+      }
+    }
+
     res.status(200).json({ success: true, message: 'Account archived successfully.' });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Server error archiving account.' });
@@ -247,7 +417,7 @@ module.exports = {
   getAccounts,
   createAccount,
   updateAccount,
+  getAccountHistory,
   transferBetweenAccounts,
   archiveAccount,
 };
-

@@ -13,7 +13,8 @@ import {
   Sparkles,
   ArrowRight,
   Users,
-  Lock
+  Lock,
+  AlertCircle
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
@@ -44,6 +45,7 @@ export const ReportsPage = () => {
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
 
   // Tour state
   const [showTour, setShowTour] = useState(false);
@@ -69,6 +71,7 @@ export const ReportsPage = () => {
   const fetchAnalytics = async () => {
     try {
       setLoading(true);
+      setFetchError('');
       const params = { timeframe };
       if (timeframe === 'custom') {
         if (startDate) params.startDate = startDate;
@@ -89,6 +92,7 @@ export const ReportsPage = () => {
       }
     } catch (err) {
       console.error('Fetch analytics error:', err);
+      setFetchError(err.message || 'Unable to load analytics report.');
     } finally {
       setLoading(false);
     }
@@ -443,6 +447,19 @@ export const ReportsPage = () => {
         )}
       </div>
 
+      {fetchError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between text-xs text-rose-700">
+          <span className="flex items-center gap-2 font-semibold"><AlertCircle className="w-4 h-4 shrink-0" /> {fetchError}</span>
+          <button onClick={fetchAnalytics} className="px-3 py-1 rounded-lg bg-white border border-rose-200 font-bold">Retry</button>
+        </div>
+      )}
+
+      {loading && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-pulse">
+          {[1, 2, 3, 4].map((k) => <div key={k} className="h-28 rounded-3xl bg-purple-100/60" />)}
+        </div>
+      )}
+
       {/* Summary Analytics Cards */}
       <div id="rep-summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Total Income */}
@@ -597,6 +614,67 @@ export const ReportsPage = () => {
           </div>
         </div>
       </div>
+
+      {/* Personal Budget & Savings Goal Reports */}
+      {scope !== 'family' && analytics && (analytics.budgetReport?.count > 0 || analytics.savingsReport?.count > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {analytics.budgetReport?.count > 0 && (
+            <div className="p-6 rounded-3xl bg-white border border-brand-100 shadow-purple-sm">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Budget Utilization Report</h3>
+                  <p className="text-xs text-slate-500">Current spending vs configured budget limits</p>
+                </div>
+                <span className="text-xs font-black text-brand-700">
+                  {formatCurrency(analytics.budgetReport.totalSpent)} / {formatCurrency(analytics.budgetReport.totalBudget)}
+                </span>
+              </div>
+              <div className="space-y-2.5 max-h-60 overflow-y-auto">
+                {(analytics.budgetReport.items || []).map((b) => (
+                  <div key={b._id} className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs">
+                    <div className="flex justify-between font-bold mb-1">
+                      <span>{b.category} ({b.period})</span>
+                      <span className={b.isOverBudget ? 'text-rose-600' : 'text-slate-800'}>
+                        {formatCurrency(b.spent)} / {formatCurrency(b.amount)} ({b.percentage}%)
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                      <div className={`h-full rounded-full ${b.isOverBudget ? 'bg-rose-500' : b.percentage >= 80 ? 'bg-amber-500' : 'bg-brand-600'}`} style={{ width: `${Math.min(100, b.percentage)}%` }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {analytics.savingsReport?.count > 0 && (
+            <div className="p-6 rounded-3xl bg-white border border-brand-100 shadow-purple-sm">
+              <div className="flex items-center justify-between mb-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Savings Goals Progress Report</h3>
+                  <p className="text-xs text-slate-500">{analytics.savingsReport.completedCount} completed out of {analytics.savingsReport.count}</p>
+                </div>
+                <span className="text-xs font-black text-emerald-600">
+                  {formatCurrency(analytics.savingsReport.totalSaved)} / {formatCurrency(analytics.savingsReport.totalTarget)}
+                </span>
+              </div>
+              <div className="space-y-2.5 max-h-60 overflow-y-auto">
+                {(analytics.savingsReport.items || []).map((g) => (
+                  <div key={g._id} className="p-3 rounded-xl bg-purple-50/40 border border-purple-100 text-xs">
+                    <div className="flex justify-between font-bold mb-1">
+                      <span>{g.goalName}</span>
+                      <span className="text-brand-700">{formatCurrency(g.currentAmount)} / {formatCurrency(g.targetAmount)} ({g.percentage}%)</span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-purple-100 overflow-hidden">
+                      <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.min(100, g.percentage)}%` }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Consolidated Family Reports Breakdown (Member-Wise Income, Expenses, Budgets, Monthly & Yearly) */}
       {scope === 'family' && analytics && (

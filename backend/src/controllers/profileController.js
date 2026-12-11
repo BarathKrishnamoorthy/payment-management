@@ -274,6 +274,90 @@ const updateSmsPreferences = async (req, res) => {
   }
 };
 
+const VALID_LANGUAGES = ['en', 'ta', 'hi', 'te', 'kn', 'ml'];
+const VALID_THEMES = ['light', 'dark', 'system'];
+
+const updatePreferences = async (req, res) => {
+  try {
+    const userId = req.user ? req.user._id : 'demo-user-id';
+    const { language, themePreference, notificationPreferences, privacySettings } = req.body;
+
+    const user = await findDbUser(userId, req.user?.phoneNumber);
+    if (user) {
+      if (language && VALID_LANGUAGES.includes(language)) {
+        user.language = language;
+      }
+      if (themePreference && VALID_THEMES.includes(themePreference)) {
+        user.themePreference = themePreference;
+      }
+      if (notificationPreferences && typeof notificationPreferences === 'object') {
+        const currentNotif = user.notificationPreferences?.toObject
+          ? user.notificationPreferences.toObject()
+          : { ...(user.notificationPreferences || {}) };
+        ['inAppEnabled', 'pushEnabled', 'budget50Alert', 'budget80Alert', 'budget100Alert', 'overdueReminders'].forEach(
+          (k) => {
+            if (notificationPreferences[k] !== undefined) {
+              currentNotif[k] = Boolean(notificationPreferences[k]);
+            }
+          }
+        );
+        user.notificationPreferences = currentNotif;
+        user.markModified('notificationPreferences');
+      }
+      if (privacySettings && typeof privacySettings === 'object') {
+        const currentPriv = user.privacySettings?.toObject
+          ? user.privacySettings.toObject()
+          : { ...(user.privacySettings || {}) };
+        [
+          'shareIncomeWithFamily',
+          'shareExpensesWithFamily',
+          'shareTransactionsWithFamily',
+          'shareBudgetsWithFamily',
+          'shareRecurringWithFamily',
+          'shareSavingsWithFamily',
+        ].forEach((k) => {
+          if (privacySettings[k] !== undefined) {
+            currentPriv[k] = Boolean(privacySettings[k]);
+          }
+        });
+        user.privacySettings = currentPriv;
+        user.markModified('privacySettings');
+      }
+
+      await user.save();
+      fallbackStore.cacheUser(user);
+
+      return res.status(200).json({
+        success: true,
+        message: 'Preferences updated successfully.',
+        language: user.language,
+        themePreference: user.themePreference,
+        notificationPreferences: user.notificationPreferences,
+        privacySettings: user.privacySettings,
+      });
+    }
+
+    const updated = fallbackStore.updateUser(userId, {
+      ...(language && VALID_LANGUAGES.includes(language) ? { language } : {}),
+      ...(themePreference && VALID_THEMES.includes(themePreference) ? { themePreference } : {}),
+      ...(notificationPreferences ? { notificationPreferences } : {}),
+      ...(privacySettings ? { privacySettings } : {}),
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Preferences updated (Session Mode).',
+      language: updated?.language || 'en',
+      themePreference: updated?.themePreference || 'light',
+      notificationPreferences: updated?.notificationPreferences || {},
+      privacySettings: updated?.privacySettings || {},
+      isDbConnected: false,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to update preferences.' });
+  }
+};
+
 module.exports = {
   getProfile,
   updateProfile,
@@ -281,4 +365,5 @@ module.exports = {
   resetTutorialStatus,
   getSmsPreferences,
   updateSmsPreferences,
+  updatePreferences,
 };

@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const rateLimit = require('express-rate-limit');
 const {
   adminLogin,
   adminLogout,
@@ -18,11 +19,22 @@ const {
 } = require('../controllers/adminController');
 const { adminProtect } = require('../middleware/adminMiddleware');
 
+const adminAuthLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: process.env.NODE_ENV === 'test' ? 500 : 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many administrator authentication attempts. Try again later.',
+  },
+});
+
 // 1. Admin Authentication Routes
-router.post('/auth/login', adminLogin);
+router.post('/auth/login', adminAuthLimiter, adminLogin);
 router.post('/auth/logout', adminLogout);
-router.post('/auth/forgot-password', adminForgotPassword);
-router.post('/auth/reset-password', adminResetPassword);
+router.post('/auth/forgot-password', adminAuthLimiter, adminForgotPassword);
+router.post('/auth/reset-password', adminAuthLimiter, adminResetPassword);
 router.get('/auth/me', adminProtect, getAdminMe);
 
 // 2. Admin Dashboard & Overview Stats (10 KPIs)

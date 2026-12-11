@@ -4,6 +4,8 @@ const { protect } = require('../middleware/authMiddleware');
 const {
   getWorkspaces,
   createFamilyWorkspace,
+  updateFamilyWorkspace,
+  leaveFamilyWorkspace,
   getFamilyDetails,
   inviteMember,
   updateMember,
@@ -34,8 +36,10 @@ router.get('/invitations/my', getMyInvitations);
 router.post('/invitations/:invitationId/accept', acceptInvitation);
 router.post('/invitations/:invitationId/reject', rejectInvitation);
 
-// Family details & dashboard summary
+// Family details, editing, leaving & dashboard summary
 router.get('/family/:workspaceId', getFamilyDetails);
+router.put('/family/:workspaceId', updateFamilyWorkspace);
+router.post('/family/:workspaceId/leave', leaveFamilyWorkspace);
 router.get('/family/:workspaceId/summary', getFamilySummary);
 router.get('/family/:workspaceId/dashboard', getFamilySummary);
 router.get('/:workspaceId/summary', getFamilySummary);

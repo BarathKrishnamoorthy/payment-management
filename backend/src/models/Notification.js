@@ -42,9 +42,22 @@ const notificationSchema = new mongoose.Schema(
         'family_invitation_rejected',
         'budget_reached',
         'budget_exceeded',
+        'budget_50_alert',
+        'budget_80_alert',
+        'overdue_payment',
+        'goal_completed',
+        'security_alert',
         'family_activity',
       ],
       default: 'system',
+    },
+    deepLink: {
+      type: String,
+      default: '',
+    },
+    dedupeKey: {
+      type: String,
+      default: null,
     },
     relatedId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -73,6 +86,10 @@ const notificationSchema = new mongoose.Schema(
 );
 
 notificationSchema.index({ user: 1, isRead: 1, createdAt: -1 });
+notificationSchema.index(
+  { user: 1, dedupeKey: 1 },
+  { unique: true, partialFilterExpression: { dedupeKey: { $type: 'string' } } }
+);
 
 module.exports = mongoose.model('Notification', notificationSchema);
 

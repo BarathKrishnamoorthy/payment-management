@@ -27,24 +27,35 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useOffline } from '../context/OfflineContext';
 import { useSearchParams } from 'react-router-dom';
 import { ModuleTour } from '../components/walkthrough/ModuleTour';
 
 export const TransactionsPage = ({ initialType = null }) => {
   const { user, setModuleTutorialDone } = useAuth();
+  const { isOnline, pendingTxns, queueOfflineTransaction } = useOffline();
   const [searchParams] = useSearchParams();
   const queryType = searchParams.get('type') || initialType;
 
   const [transactions, setTransactions] = useState([]);
   const [summary, setSummary] = useState({ totalCredit: 0, totalDebit: 0, netBalance: 0 });
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
+  const [exporting, setExporting] = useState(false);
+
+  // Accounts & Custom Categories
+  const [accounts, setAccounts] = useState([]);
+  const [customCategories, setCustomCategories] = useState({ income: [], expense: [] });
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [addingCat, setAddingCat] = useState(false);
 
   // Filters & Family Scope
   const [scope, setScope] = useState('personal'); // 'personal' | 'family'
-  const [familyContext, setFamilyContext] = useState(null); // { familyId, familyName, isHead, members }
+  const [familyContext, setFamilyContext] = useState(null);
   const [memberFilter, setMemberFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState(queryType || 'all');
   const [categoryFilter, setCategoryFilter] = useState('All');
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState('All');
   const [search, setSearch] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -70,7 +81,9 @@ export const TransactionsPage = ({ initialType = null }) => {
   const [formCategory, setFormCategory] = useState('General Expense');
   const [formTitle, setFormTitle] = useState('');
   const [formPaymentMethod, setFormPaymentMethod] = useState('UPI');
+  const [formAccountId, setFormAccountId] = useState('');
   const [formReason, setFormReason] = useState('');
+  const [formNotes, setFormNotes] = useState('');
   const [formRefNumber, setFormRefNumber] = useState('');
   const [formFile, setFormFile] = useState(null);
   const [formSubmitting, setFormSubmitting] = useState(false);
@@ -82,9 +95,11 @@ export const TransactionsPage = ({ initialType = null }) => {
   const [importResult, setImportResult] = useState(null);
   const [importError, setImportError] = useState('');
 
-  // Standard category presets
-  const categoriesList = [
+  // Dynamic Categories merged with custom user categories
+  const baseCategoriesList = [
     'Salary',
+    'Business',
+    'Freelance',
     'Consulting',
     'Investment',
     'Rental Income',
@@ -93,20 +108,32 @@ export const TransactionsPage = ({ initialType = null }) => {
     'Bank Loan',
     'Gold Loan',
     'EMI',
+    'Groceries',
     'Food & Dining',
-    'Shopping',
+    'Rent',
+    'Electricity',
+    'Internet & Mobile',
     'Utilities',
-    'Fuel & Travel',
+    'Fuel & Transport',
     'Health & Medical',
+    'Education',
+    'Shopping',
     'Entertainment',
     'Subscription',
     'General Expense',
     'Other',
   ];
+  const categoriesList = Array.from(
+    new Set([
+      ...baseCategoriesList,
+      ...(customCategories.expense || []),
+      ...(customCategories.income || []),
+    ])
+  );
 
   const getCustomerKey = () => (user?.phoneNumber || '').replace(/[^0-9]/g, '').slice(-10) || user?._id || user?.id || 'customer';
 
-  // Fetch family context once to determine Head of Family visibility
+  // Fetch family context, accounts, and custom categories
   useEffect(() => {
     api.getWorkspaces()
       .then((res) => {
@@ -123,12 +150,29 @@ export const TransactionsPage = ({ initialType = null }) => {
         }
       })
       .catch(() => {});
+
+    api.getAccounts()
+      .then((res) => {
+        if (res?.success && Array.isArray(res.accounts)) {
+          setAccounts(res.accounts);
+        }
+      })
+      .catch(() => {});
+
+    api.getCategories()
+      .then((res) => {
+        if (res?.success && res.custom) {
+          setCustomCategories(res.custom);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Fetch transactions
   const fetchTransactions = async () => {
     try {
       setLoading(true);
+      setFetchError('');
       const params = {
         page,
         limit: 15,
@@ -142,6 +186,7 @@ export const TransactionsPage = ({ initialType = null }) => {
       }
       if (typeFilter && typeFilter !== 'all') params.type = typeFilter;
       if (categoryFilter && categoryFilter !== 'All') params.category = categoryFilter;
+      if (paymentMethodFilter && paymentMethodFilter !== 'All') params.paymentMethod = paymentMethodFilter;
       if (search) params.search = search;
       if (startDate) params.startDate = startDate;
       if (endDate) params.endDate = endDate;
@@ -159,8 +204,7 @@ export const TransactionsPage = ({ initialType = null }) => {
             if (res.summary) localStorage.setItem(`rb_txns_sum_${key}`, JSON.stringify(res.summary));
           }
         } else {
-          // If server returned 0 records and no filters were applied, check if we have local cache
-          const isFilterActive = (typeFilter && typeFilter !== 'all') || (categoryFilter && categoryFilter !== 'All') || search || startDate || endDate;
+          const isFilterActive = (typeFilter && typeFilter !== 'all') || (categoryFilter && categoryFilter !== 'All') || (paymentMethodFilter && paymentMethodFilter !== 'All') || search || startDate || endDate;
           const cached = localStorage.getItem(`rb_txns_${key}`);
           if (!isFilterActive && cached) {
             try {
@@ -187,6 +231,8 @@ export const TransactionsPage = ({ initialType = null }) => {
           const cachedSum = localStorage.getItem(`rb_txns_sum_${key}`);
           if (cachedSum) setSummary(JSON.parse(cachedSum));
         } catch (e) {}
+      } else {
+        setFetchError(err.message || 'Unable to load transactions.');
       }
     } finally {
       setLoading(false);
@@ -195,7 +241,13 @@ export const TransactionsPage = ({ initialType = null }) => {
 
   useEffect(() => {
     fetchTransactions();
-  }, [scope, memberFilter, typeFilter, categoryFilter, search, startDate, endDate, sortBy, sortOrder, page]);
+  }, [scope, memberFilter, typeFilter, categoryFilter, paymentMethodFilter, search, startDate, endDate, sortBy, sortOrder, page]);
+
+  useEffect(() => {
+    const onSynced = () => fetchTransactions();
+    window.addEventListener('erm_transactions_synced', onSynced);
+    return () => window.removeEventListener('erm_transactions_synced', onSynced);
+  }, []);
 
   // First-time walkthrough trigger
   useEffect(() => {
@@ -223,7 +275,9 @@ export const TransactionsPage = ({ initialType = null }) => {
     setFormCategory('General Expense');
     setFormTitle('');
     setFormPaymentMethod('UPI');
+    setFormAccountId(accounts.find((a) => a.isDefault)?._id || '');
     setFormReason('');
+    setFormNotes('');
     setFormRefNumber('');
     setFormFile(null);
     setFormError('');
@@ -257,18 +311,58 @@ export const TransactionsPage = ({ initialType = null }) => {
     setFormCategory(txn.category || 'General Expense');
     setFormTitle(txn.title || txn.reason || '');
     setFormPaymentMethod(txn.paymentMethod || 'UPI');
+    setFormAccountId(txn.accountId || '');
     setFormReason(txn.reason || '');
+    setFormNotes(txn.notes || '');
     setFormRefNumber(txn.referenceNumber || '');
     setFormFile(null);
     setShowAddModal(true);
   };
 
+  const handleAddCustomCategory = async () => {
+    const clean = newCategoryName.trim();
+    if (!clean) return;
+    try {
+      setAddingCat(true);
+      const res = await api.addCustomCategory(formType === 'credit' ? 'income' : 'expense', clean);
+      if (res?.success && res.custom) {
+        setCustomCategories(res.custom);
+        setFormCategory(clean);
+        setNewCategoryName('');
+      }
+    } catch (err) {
+      setFormError(err.message || 'Failed to add category.');
+    } finally {
+      setAddingCat(false);
+    }
+  };
+
   const handleSaveTransaction = async (e) => {
     e.preventDefault();
+    if (formSubmitting) return;
     setFormError('');
 
     if (!formAmount || isNaN(formAmount) || Number(formAmount) <= 0) {
       setFormError('Please enter a valid positive amount.');
+      return;
+    }
+
+    // Offline queuing support for new transactions
+    if (!isOnline && !isEditing) {
+      queueOfflineTransaction({
+        type: formType,
+        amount: Number(formAmount),
+        date: formDate,
+        category: formCategory,
+        title: formTitle || formReason || formCategory,
+        paymentMethod: formPaymentMethod,
+        accountId: formAccountId || null,
+        reason: formReason,
+        notes: formNotes,
+        referenceNumber: formRefNumber,
+      });
+      setShowAddModal(false);
+      resetForm();
       return;
     }
 
@@ -281,7 +375,9 @@ export const TransactionsPage = ({ initialType = null }) => {
       formData.append('category', formCategory);
       formData.append('title', formTitle || formReason || formCategory);
       formData.append('paymentMethod', formPaymentMethod);
+      if (formAccountId) formData.append('accountId', formAccountId);
       formData.append('reason', formReason);
+      formData.append('notes', formNotes);
       formData.append('referenceNumber', formRefNumber);
       if (formFile) {
         formData.append('attachment', formFile);
@@ -302,9 +398,55 @@ export const TransactionsPage = ({ initialType = null }) => {
       resetForm();
       fetchTransactions();
     } catch (err) {
+      if (!isEditing && !navigator.onLine) {
+        queueOfflineTransaction({
+          type: formType,
+          amount: Number(formAmount),
+          date: formDate,
+          category: formCategory,
+          title: formTitle || formReason || formCategory,
+          paymentMethod: formPaymentMethod,
+          accountId: formAccountId || null,
+          reason: formReason,
+          notes: formNotes,
+          referenceNumber: formRefNumber,
+        });
+        setShowAddModal(false);
+        resetForm();
+        return;
+      }
       setFormError(err.message || 'Failed to save transaction.');
     } finally {
       setFormSubmitting(false);
+    }
+  };
+
+  const handleExportFile = async (format) => {
+    try {
+      setExporting(true);
+      const params = {};
+      if (scope === 'family' && familyContext?.isHead) {
+        params.scope = 'family';
+        params.familyId = familyContext.familyId;
+      }
+      if (typeFilter && typeFilter !== 'all') params.type = typeFilter;
+      if (categoryFilter && categoryFilter !== 'All') params.category = categoryFilter;
+      if (paymentMethodFilter && paymentMethodFilter !== 'All') params.paymentMethod = paymentMethodFilter;
+      if (startDate) params.startDate = startDate;
+      if (endDate) params.endDate = endDate;
+
+      const blob = await api.exportTransactionsFile(params, format);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `erm-transactions.${format}`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err) {
+      setFetchError(err.message || 'Failed to export transactions.');
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -428,6 +570,26 @@ export const TransactionsPage = ({ initialType = null }) => {
           >
             <Sparkles className="w-3.5 h-3.5 text-brand-600" />
             <span>Tour</span>
+          </button>
+
+          {/* Export Excel / PDF Buttons */}
+          <button
+            type="button"
+            onClick={() => handleExportFile('xlsx')}
+            disabled={exporting}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-700 text-xs font-bold shadow-sm transition-all disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-sm transition-all no-print"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>PDF</span>
           </button>
 
           {/* Import Bank Statement Button */}
@@ -628,6 +790,20 @@ export const TransactionsPage = ({ initialType = null }) => {
             </select>
           </div>
 
+          <div className="flex items-center gap-1.5 text-slate-500">
+            <span>Method:</span>
+            <select
+              value={paymentMethodFilter}
+              onChange={(e) => { setPaymentMethodFilter(e.target.value); setPage(1); }}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 text-xs"
+            >
+              <option value="All">All Methods</option>
+              {['UPI', 'Cash', 'Bank Transfer', 'Debit Card', 'Credit Card', 'Net Banking', 'Auto-Debit', 'Cheque', 'Other'].map((pm) => (
+                <option key={pm} value={pm}>{pm}</option>
+              ))}
+            </select>
+          </div>
+
           {scope === 'family' && familyContext?.members && (
             <div className="flex items-center gap-1.5 text-slate-500">
               <span>Member:</span>
@@ -666,13 +842,14 @@ export const TransactionsPage = ({ initialType = null }) => {
             </select>
           </div>
 
-          {(startDate || endDate || search || categoryFilter !== 'All' || typeFilter !== 'all' || memberFilter !== 'all') && (
+          {(startDate || endDate || search || categoryFilter !== 'All' || paymentMethodFilter !== 'All' || typeFilter !== 'all' || memberFilter !== 'all') && (
             <button
               onClick={() => {
                 setStartDate('');
                 setEndDate('');
                 setSearch('');
                 setCategoryFilter('All');
+                setPaymentMethodFilter('All');
                 setTypeFilter('all');
                 setMemberFilter('all');
                 setPage(1);
@@ -684,6 +861,36 @@ export const TransactionsPage = ({ initialType = null }) => {
           )}
         </div>
       </div>
+
+      {fetchError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3 text-xs text-rose-700">
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{fetchError}</span>
+          </div>
+          <button
+            onClick={fetchTransactions}
+            className="px-3 py-1 rounded-lg bg-white border border-rose-200 font-bold hover:bg-rose-100"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {pendingTxns.length > 0 && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 space-y-2 text-xs text-amber-900">
+          <div className="flex items-center justify-between gap-2 font-bold">
+            <span>{pendingTxns.length} transaction(s) queued offline — {isOnline ? 'syncing shortly or click Sync in header' : 'will sync automatically when online'}</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {pendingTxns.map((pt) => (
+              <span key={pt.clientTxnId} className="px-2.5 py-1 rounded-xl bg-white border border-amber-200 font-semibold text-amber-800">
+                {pt.type === 'credit' ? '+' : '-'}₹{Number(pt.amount).toLocaleString('en-IN')} • {pt.category} (Pending Sync)
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Transactions Table (Desktop md+ & Mobile Cards < md) */}
       <div id="txn-table" className="bg-white rounded-3xl border border-brand-100 shadow-purple-sm overflow-hidden">
@@ -1091,6 +1298,23 @@ export const TransactionsPage = ({ initialType = null }) => {
                       <option key={cat} value={cat}>{cat}</option>
                     ))}
                   </select>
+                  <div className="flex items-center gap-1.5 mt-1.5">
+                    <input
+                      type="text"
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
+                      placeholder="Custom category..."
+                      className="flex-1 px-2.5 py-1 text-[11px] rounded-lg border border-slate-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomCategory}
+                      disabled={addingCat || !newCategoryName.trim()}
+                      className="px-2.5 py-1 rounded-lg bg-purple-50 text-brand-700 text-[11px] font-bold border border-purple-200 disabled:opacity-50"
+                    >
+                      + Add
+                    </button>
+                  </div>
                 </div>
 
                 <div>
@@ -1111,6 +1335,26 @@ export const TransactionsPage = ({ initialType = null }) => {
                     <option value="Cheque">Cheque</option>
                     <option value="Other">Other</option>
                   </select>
+
+                  {accounts.length > 0 && (
+                    <div className="mt-2">
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                        Account / Wallet
+                      </label>
+                      <select
+                        value={formAccountId}
+                        onChange={(e) => setFormAccountId(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 text-slate-800"
+                      >
+                        <option value="">No specific account</option>
+                        {accounts.map((acc) => (
+                          <option key={acc._id} value={acc._id}>
+                            {acc.accountName} (₹{Number(acc.currentBalance || 0).toLocaleString('en-IN')})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1382,7 +1626,7 @@ export const TransactionsPage = ({ initialType = null }) => {
                       Attachment Receipt
                     </span>
                     <a
-                      href={selectedTxn.attachmentUrl}
+                      href={api.getReceiptUrl(selectedTxn.attachmentUrl)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-brand-700 hover:underline font-bold text-[11px] flex items-center gap-1"
@@ -1391,12 +1635,19 @@ export const TransactionsPage = ({ initialType = null }) => {
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   </div>
-                  {/* Image preview if image */}
+                  {/* Image or PDF preview */}
                   {selectedTxn.attachmentUrl.match(/\.(jpg|jpeg|png|webp)$/i) && (
                     <img
-                      src={selectedTxn.attachmentUrl}
+                      src={api.getReceiptUrl(selectedTxn.attachmentUrl)}
                       alt="Receipt Attachment"
                       className="max-h-48 w-full object-cover rounded-xl border border-slate-200 mt-1"
+                    />
+                  )}
+                  {selectedTxn.attachmentUrl.match(/\.pdf$/i) && (
+                    <iframe
+                      src={api.getReceiptUrl(selectedTxn.attachmentUrl)}
+                      title="Receipt PDF"
+                      className="w-full h-56 rounded-xl border border-slate-200 mt-1"
                     />
                   )}
                 </div>

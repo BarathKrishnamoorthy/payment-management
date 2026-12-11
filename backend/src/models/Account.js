@@ -42,7 +42,15 @@ const accountSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    openingBalancePaise: {
+      type: Number,
+      default: 0,
+    },
     currentBalance: {
+      type: Number,
+      default: 0,
+    },
+    currentBalancePaise: {
       type: Number,
       default: 0,
     },
@@ -66,6 +74,20 @@ const accountSchema = new mongoose.Schema(
 );
 
 accountSchema.index({ user: 1, status: 1 });
+
+accountSchema.pre('validate', function (next) {
+  if (this.openingBalance !== undefined && !Number.isNaN(Number(this.openingBalance))) {
+    const ob = Math.round(Number(this.openingBalance) * 100);
+    this.openingBalancePaise = ob;
+    this.openingBalance = Number((ob / 100).toFixed(2));
+  }
+  if (this.currentBalance !== undefined && !Number.isNaN(Number(this.currentBalance))) {
+    const cb = Math.round(Number(this.currentBalance) * 100);
+    this.currentBalancePaise = cb;
+    this.currentBalance = Number((cb / 100).toFixed(2));
+  }
+  next();
+});
 
 module.exports = mongoose.model('Account', accountSchema);
 

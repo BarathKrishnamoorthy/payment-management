@@ -15,9 +15,17 @@ import {
   Users,
   Target,
   Handshake,
-  Layers
+  Layers,
+  Sparkles,
+  Sun,
+  Moon,
+  WifiOff,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
+import { useLanguage } from '../../context/LanguageContext';
+import { useOffline } from '../../context/OfflineContext';
 
 export const Navbar = ({
   unreadCount = 0,
@@ -26,39 +34,42 @@ export const Navbar = ({
   onToggleMobileMenu,
 }) => {
   const { user } = useAuth();
+  const { isDark, toggleDarkMode } = useTheme();
+  const { t } = useLanguage();
+  const { isOnline, pendingCount, syncing, syncNow } = useOffline();
   const navigate = useNavigate();
   const location = useLocation();
 
   const navItems = [
     {
       path: '/dashboard',
-      label: 'Dashboard',
+      label: t('nav.dashboard', 'Dashboard'),
       icon: LayoutDashboard,
       isStacked: false,
     },
     {
       path: '/transactions',
-      labelTop: 'Income &',
-      labelBottom: 'Expenses',
+      labelTop: t('nav.transactions', 'Income & Expenses').split('&')[0]?.trim() || 'Income &',
+      labelBottom: t('nav.transactions', 'Income & Expenses').split('&')[1]?.trim() || 'Expenses',
       icon: ArrowLeftRight,
       isStacked: true,
     },
     {
       path: '/recurring',
-      labelTop: 'Recurring',
-      labelBottom: 'Payments',
+      labelTop: t('nav.recurring', 'Recurring Payments').split(' ')[0] || 'Recurring',
+      labelBottom: t('nav.recurring', 'Recurring Payments').split(' ').slice(1).join(' ') || 'Payments',
       icon: Calendar,
       isStacked: true,
     },
     {
       path: '/reports',
-      label: 'Reports',
+      label: t('nav.reports', 'Reports'),
       icon: BarChart3,
       isStacked: false,
     },
     {
       path: '/profile',
-      label: 'Profile',
+      label: t('nav.profile', 'Profile'),
       icon: User,
       isStacked: false,
     },
@@ -70,27 +81,33 @@ export const Navbar = ({
   const moreItems = [
     {
       path: '/accounts',
-      label: 'Bank & Wallets',
+      label: t('nav.accounts', 'Bank & Wallets'),
       desc: 'Savings, UPI, cash accounts & transfers',
       icon: Landmark,
     },
     {
       path: '/family',
-      label: 'Family Finance',
-      desc: 'Shared workspace & member splits',
+      label: t('nav.family', 'Family Finance'),
+      desc: 'Shared workspace, invites & privacy',
       icon: Users,
     },
     {
       path: '/planning',
-      label: 'Budgets & Goals',
+      label: t('nav.planning', 'Budgets & Goals'),
       desc: 'Category limits & savings milestones',
       icon: Target,
     },
     {
       path: '/loans',
-      label: 'Borrow & Lend',
+      label: t('nav.loans', 'Borrow & Lend'),
       desc: 'Loans tracker & repayment history',
       icon: Handshake,
+    },
+    {
+      path: '/assistant',
+      label: t('nav.assistant', 'AI Assistant'),
+      desc: 'Private financial insights from your ledger',
+      icon: Sparkles,
     },
   ];
 
@@ -103,23 +120,33 @@ export const Navbar = ({
         setShowMoreMenu(false);
       }
     };
+    const handleGlobalSearchKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        navigate('/transactions?focus=search');
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-  const displayName = user?.name || (user?.phoneNumber ? `Customer (${user.phoneNumber.slice(-4)})` : 'Customer');
+    window.addEventListener('keydown', handleGlobalSearchKey);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleGlobalSearchKey);
+    };
+  }, [navigate]);
+
+  const displayName = user?.name || (user?.phoneNumber ? `User (${user.phoneNumber.slice(-4)})` : 'User');
   const displayPhone = user?.phoneNumber ? `+91 ${user.phoneNumber.slice(-10)}` : '';
-  const initial = (displayName.charAt(0) || 'C').toUpperCase();
+  const initial = (displayName.charAt(0) || 'U').toUpperCase();
 
   return (
     <header className="sticky top-0 z-40 px-2.5 sm:px-4 xl:px-6 pt-3 pb-2 w-full max-w-full overflow-x-clip">
       <div className="w-full max-w-[1600px] mx-auto bg-white rounded-2xl lg:rounded-full border border-purple-100 shadow-[0_6px_25px_rgba(124,58,237,0.06)] px-3 sm:px-4 xl:px-6 py-2 flex items-center justify-between gap-2 xl:gap-3 transition-all">
         {/* Left: Brand Logo & Title */}
         <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink">
-          {/* Hamburger Menu Toggle (Mobile & Tablet) */}
           <button
             type="button"
             onClick={onToggleMobileMenu}
-            className="lg:hidden p-1.5 rounded-xl border border-purple-100 bg-white hover:bg-purple-50 text-slate-700 transition-colors focus:outline-none shrink-0"
+            className="lg:hidden p-1.5 rounded-xl border border-purple-100 bg-white hover:bg-purple-50 text-slate-700 transition-colors shrink-0"
             aria-label="Toggle Navigation Menu"
           >
             {isMobileMenuOpen ? (
@@ -129,9 +156,9 @@ export const Navbar = ({
             )}
           </button>
 
-          {/* Logo + Every Rupee Matters Text */}
-          <div
-            className="flex items-center gap-2 cursor-pointer min-w-0 shrink"
+          <button
+            type="button"
+            className="flex items-center gap-2 cursor-pointer min-w-0 shrink text-left"
             onClick={() => navigate('/dashboard')}
           >
             <img
@@ -142,13 +169,12 @@ export const Navbar = ({
             <span className="font-extrabold text-[11px] sm:text-xs xl:text-[13px] tracking-wide xl:tracking-wider text-[#63278D] font-sans uppercase select-none truncate">
               EVERY RUPEE MATTERS
             </span>
-          </div>
+          </button>
 
-          {/* Subtle vertical divider matching design */}
           <div className="h-5 w-[1px] bg-slate-200 ml-1 mr-1 hidden 2xl:block shrink-0" />
         </div>
 
-        {/* Center: Top Navigation Tabs matching user design */}
+        {/* Center: Top Navigation Tabs */}
         <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 2xl:gap-2 min-w-0 shrink-0">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -163,41 +189,26 @@ export const Navbar = ({
                     : 'text-slate-700 hover:text-brand-700 hover:bg-purple-50/70'
                 }`}
               >
-                <Icon
-                  className={`w-4 h-4 shrink-0 ${
-                    isActive ? 'text-white' : 'text-slate-600'
-                  }`}
-                />
+                <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-600'}`} />
                 {item.isStacked ? (
                   <div className="flex flex-col text-left leading-[1.05]">
-                    <span
-                      className={`text-[10px] font-bold ${
-                        isActive ? 'text-white' : 'text-slate-800'
-                      }`}
-                    >
+                    <span className={`text-[10px] font-bold ${isActive ? 'text-white' : 'text-slate-800'}`}>
                       {item.labelTop}
                     </span>
-                    <span
-                      className={`text-[10px] font-bold ${
-                        isActive ? 'text-white' : 'text-slate-800'
-                      }`}
-                    >
+                    <span className={`text-[10px] font-bold ${isActive ? 'text-white' : 'text-slate-800'}`}>
                       {item.labelBottom}
                     </span>
                   </div>
                 ) : (
-                  <span
-                    className={`text-xs font-bold ${
-                      isActive ? 'text-white' : 'text-slate-800'
-                    }`}
-                  >
+                  <span className={`text-xs font-bold ${isActive ? 'text-white' : 'text-slate-800'}`}>
                     {item.label}
                   </span>
                 )}
               </button>
             );
           })}
-          {/* Dropdown for More Modules (Accounts, Family, Budgets, Loans) */}
+
+          {/* More Modules Dropdown */}
           <div className="relative shrink-0" ref={moreMenuRef}>
             <button
               type="button"
@@ -208,17 +219,9 @@ export const Navbar = ({
                   : 'text-slate-700 hover:text-brand-700 hover:bg-purple-50/70'
               }`}
             >
-              <Layers
-                className={`w-4 h-4 shrink-0 ${
-                  isMoreActive ? 'text-white' : 'text-slate-600'
-                }`}
-              />
-              <span
-                className={`text-xs font-bold truncate max-w-[100px] 2xl:max-w-none ${
-                  isMoreActive ? 'text-white' : 'text-slate-800'
-                }`}
-              >
-                {activeMoreItem ? activeMoreItem.label : 'More'}
+              <Layers className={`w-4 h-4 shrink-0 ${isMoreActive ? 'text-white' : 'text-slate-600'}`} />
+              <span className={`text-xs font-bold truncate max-w-[100px] 2xl:max-w-none ${isMoreActive ? 'text-white' : 'text-slate-800'}`}>
+                {activeMoreItem ? activeMoreItem.label : t('nav.more', 'More')}
               </span>
               <ChevronDown
                 className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
@@ -227,7 +230,6 @@ export const Navbar = ({
               />
             </button>
 
-            {/* Dropdown Menu */}
             {showMoreMenu && (
               <div className="absolute left-0 mt-2 w-64 bg-white rounded-2xl shadow-xl border border-purple-100 p-2 z-50 animate-fadeIn">
                 <div className="px-3 py-1.5 text-[10px] font-black text-slate-400 uppercase tracking-wider border-b border-purple-50 mb-1">
@@ -253,12 +255,8 @@ export const Navbar = ({
                         <ItemIcon className="w-3.5 h-3.5" />
                       </div>
                       <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-900 leading-tight">
-                          {item.label}
-                        </p>
-                        <p className="text-[10px] text-slate-500 truncate mt-0.5">
-                          {item.desc}
-                        </p>
+                        <p className="text-xs font-bold text-slate-900 leading-tight">{item.label}</p>
+                        <p className="text-[10px] text-slate-500 truncate mt-0.5">{item.desc}</p>
                       </div>
                     </button>
                   );
@@ -268,28 +266,61 @@ export const Navbar = ({
           </div>
         </nav>
 
-        {/* Right: Search, Notification Bell & User Profile */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0 min-w-0">
-          {/* Search Pill Input with Ctrl + K */}
-          <div
-            onClick={() => navigate('/transactions')}
-            title="Search transactions (Ctrl + K)"
-            className="hidden md:flex items-center justify-start lg:justify-center xl:justify-start gap-2 md:w-40 lg:w-9 lg:h-9 lg:px-0 xl:w-32 xl:px-3 2xl:w-52 px-3 py-1.5 rounded-full bg-[#F8FAFC] border border-slate-200/90 text-slate-400 text-xs cursor-pointer hover:border-purple-300 transition-colors shrink-0"
+        {/* Right: Sync Badge, Search, Theme Toggle, Bell, Profile */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+          {(!isOnline || pendingCount > 0) && (
+            <button
+              type="button"
+              onClick={syncNow}
+              className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold border ${
+                !isOnline
+                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                  : 'bg-purple-50 border-purple-200 text-brand-700'
+              }`}
+              title={t('common.offlineBanner', 'Offline sync status')}
+            >
+              {!isOnline ? (
+                <WifiOff className="w-3 h-3" />
+              ) : (
+                <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} />
+              )}
+              <span>
+                {!isOnline ? 'Offline' : `${pendingCount} ${t('common.pendingSync', 'Pending')}`}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => navigate('/transactions?focus=search')}
+            title={`${t('nav.searchPlaceholder', 'Search transactions')} (Ctrl + K)`}
+            className="hidden md:flex items-center justify-start lg:justify-center xl:justify-start gap-2 md:w-36 lg:w-9 lg:h-9 lg:px-0 xl:w-32 xl:px-3 2xl:w-48 px-3 py-1.5 rounded-full bg-[#F8FAFC] border border-slate-200/90 text-slate-400 text-xs cursor-pointer hover:border-purple-300 transition-colors shrink-0"
           >
             <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span className="flex-1 text-[11px] text-slate-400 font-normal truncate md:inline lg:hidden xl:inline">
-              Search transactions...
+            <span className="flex-1 text-[11px] text-slate-400 font-normal truncate md:inline lg:hidden xl:inline text-left">
+              {t('nav.searchPlaceholder', 'Search transactions...')}
             </span>
             <kbd className="hidden 2xl:inline-block px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-medium text-slate-500 shadow-2xs shrink-0">
               Ctrl + K
             </kbd>
-          </div>
+          </button>
 
-          {/* Notification Bell with unread badge */}
           <button
+            type="button"
+            onClick={toggleDarkMode}
+            className="p-2 rounded-full hover:bg-purple-50 text-slate-700 transition-colors shrink-0"
+            title={isDark ? t('common.lightMode', 'Light Mode') : t('common.darkMode', 'Dark Mode')}
+            aria-label="Toggle dark mode"
+          >
+            {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-700" />}
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenNotifications}
             className="relative p-2 rounded-full hover:bg-purple-50 text-slate-700 transition-colors shrink-0"
-            title="Notifications"
+            title={t('nav.notifications', 'Notifications')}
+            aria-label="Open notifications"
           >
             <Bell className="w-4 h-4 text-slate-700" />
             {unreadCount > 0 ? (
@@ -301,10 +332,10 @@ export const Navbar = ({
             )}
           </button>
 
-          {/* User Profile Pill */}
-          <div
+          <button
+            type="button"
             onClick={() => navigate('/profile')}
-            className="flex items-center gap-2 pl-1 pr-1.5 sm:pr-2.5 py-1 rounded-full hover:bg-purple-50/80 cursor-pointer transition-colors min-w-0 max-w-[180px] shrink-0"
+            className="flex items-center gap-2 pl-1 pr-1.5 sm:pr-2.5 py-1 rounded-full hover:bg-purple-50/80 cursor-pointer transition-colors min-w-0 max-w-[180px] shrink-0 text-left"
           >
             <div className="w-8 h-8 rounded-full bg-[#7C3AED] text-white font-bold text-xs flex items-center justify-center shadow-xs shrink-0">
               {initial}
@@ -320,7 +351,7 @@ export const Navbar = ({
               )}
             </div>
             <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block shrink-0" />
-          </div>
+          </button>
         </div>
       </div>
     </header>

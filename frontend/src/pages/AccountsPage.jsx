@@ -14,7 +14,10 @@ import {
   Eye,
   EyeOff,
   History,
-  Sparkles
+  Sparkles,
+  Edit3,
+  Trash2,
+  X
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from '../services/api';
@@ -24,8 +27,15 @@ export const AccountsPage = () => {
   const { user } = useAuth();
   const [accounts, setAccounts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [pageError, setPageError] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingAccount, setEditingAccount] = useState(null);
   const [showTransferModal, setShowTransferModal] = useState(false);
+
+  // Account History modal
+  const [historyAccount, setHistoryAccount] = useState(null);
+  const [historyData, setHistoryData] = useState(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   // Add Account form
   const [accName, setAccName] = useState('');
@@ -48,12 +58,14 @@ export const AccountsPage = () => {
   const fetchAccounts = async () => {
     try {
       setLoading(true);
+      setPageError('');
       const res = await api.getAccounts();
       if (res && res.success) {
         setAccounts(res.accounts || []);
       }
     } catch (err) {
       console.error('Error fetching accounts:', err);
+      setPageError(err.message || 'Unable to load accounts.');
     } finally {
       setLoading(false);
     }
@@ -65,6 +77,30 @@ export const AccountsPage = () => {
 
   const totalBalance = accounts.reduce((sum, a) => sum + (Number(a.currentBalance) || 0), 0);
 
+  const handleOpenAddModal = () => {
+    setEditingAccount(null);
+    setAccName('');
+    setAccType('savings');
+    setBankName('');
+    setAccNumber('');
+    setOpeningBalance('');
+    setIsDefault(false);
+    setFormError('');
+    setShowAddModal(true);
+  };
+
+  const handleOpenEditModal = (acc) => {
+    setEditingAccount(acc);
+    setAccName(acc.accountName || '');
+    setAccType(acc.accountType || 'savings');
+    setBankName(acc.bankName || '');
+    setAccNumber(acc.accountNumberLast4 || '');
+    setOpeningBalance(String(acc.currentBalance ?? 0));
+    setIsDefault(Boolean(acc.isDefault));
+    setFormError('');
+    setShowAddModal(true);
+  };
+
   const handleCreateAccount = async (e) => {
     e.preventDefault();
     setFormError('');
@@ -75,16 +111,27 @@ export const AccountsPage = () => {
 
     try {
       setSubmitting(true);
-      await api.createAccount({
-        accountName: accName.trim(),
-        accountType: accType,
-        bankName: bankName.trim(),
-        accountNumber: accNumber.trim(),
-        openingBalance: Number(openingBalance) || 0,
-        isDefault,
-      });
+      if (editingAccount) {
+        await api.updateAccount(editingAccount._id, {
+          accountName: accName.trim(),
+          accountType: accType,
+          bankName: bankName.trim(),
+          accountNumber: accNumber.trim(),
+          isDefault,
+        });
+      } else {
+        await api.createAccount({
+          accountName: accName.trim(),
+          accountType: accType,
+          bankName: bankName.trim(),
+          accountNumber: accNumber.trim(),
+          openingBalance: Number(openingBalance) || 0,
+          isDefault,
+        });
+      }
 
       setShowAddModal(false);
+      setEditingAccount(null);
       setAccName('');
       setBankName('');
       setAccNumber('');
@@ -96,9 +143,34 @@ export const AccountsPage = () => {
         confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
       } catch (e) {}
     } catch (err) {
-      setFormError(err.message || 'Failed to create account.');
+      setFormError(err.message || 'Failed to save account.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleArchiveAccount = async (acc) => {
+    if (!window.confirm(`Archive "${acc.accountName}"? Accounts with non-zero balance or only remaining active account cannot be archived.`)) return;
+    setPageError('');
+    try {
+      await api.archiveAccount(acc._id);
+      fetchAccounts();
+    } catch (err) {
+      setPageError(err.message || 'Failed to archive account.');
+    }
+  };
+
+  const handleOpenHistory = async (acc) => {
+    setHistoryAccount(acc);
+    setHistoryData(null);
+    setHistoryLoading(true);
+    try {
+      const res = await api.getAccountHistory(acc._id);
+      if (res?.success) setHistoryData(res);
+    } catch (err) {
+      setPageError(err.message || 'Failed to load account history.');
+    } finally {
+      setHistoryLoading(false);
     }
   };
 
@@ -182,7 +254,7 @@ export const AccountsPage = () => {
           </button>
 
           <button
-            onClick={() => setShowAddModal(true)}
+            onClick={handleOpenAddModal}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs transition-all shadow-purple-md"
           >
             <Plus className="w-4 h-4" />
@@ -225,6 +297,13 @@ export const AccountsPage = () => {
         </div>
       </div>
 
+      {pageError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-2 text-xs text-rose-700">
+          <span className="flex items-center gap-2 font-semibold"><AlertCircle className="w-4 h-4 shrink-0" /> {pageError}</span>
+          <button onClick={() => setPageError('')} className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-bold">Dismiss</button>
+        </div>
+      )}
+
       {/* Accounts Grid */}
       {loading ? (
         <div className="py-16 text-center">
@@ -239,7 +318,7 @@ export const AccountsPage = () => {
             Add your primary savings bank, current account, or cash wallet to start tracking accurate balances.
           </p>
           <button
-            onClick={() => setShowAddModal(true)}
+            onClick={handleOpenAddModal}
             className="px-5 py-2.5 rounded-2xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs transition-all shadow-purple-sm"
           >
             Add Your First Account
@@ -268,11 +347,34 @@ export const AccountsPage = () => {
                     </div>
                   </div>
 
-                  {acc.isDefault && (
-                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 border border-brand-200">
-                      Default
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1">
+                    {acc.isDefault && (
+                      <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-brand-50 text-brand-700 border border-brand-200">
+                        Default
+                      </span>
+                    )}
+                    <button
+                      onClick={() => handleOpenHistory(acc)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-brand-700 hover:bg-purple-50"
+                      title="Account History"
+                    >
+                      <History className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => handleOpenEditModal(acc)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-brand-700 hover:bg-purple-50"
+                      title="Edit Account"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => handleArchiveAccount(acc)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                      title="Archive Account"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="my-4 p-3.5 rounded-2xl bg-slate-50/70 border border-slate-100">
@@ -310,7 +412,9 @@ export const AccountsPage = () => {
                   <Plus className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">Add Bank Account / Wallet</h3>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {editingAccount ? 'Edit Bank Account / Wallet' : 'Add Bank Account / Wallet'}
+                  </h3>
                   <p className="text-xs text-slate-500">Track balance and account transactions</p>
                 </div>
               </div>
@@ -353,7 +457,8 @@ export const AccountsPage = () => {
                     <option value="savings">Savings Account</option>
                     <option value="current">Current Account</option>
                     <option value="cash">Cash Wallet</option>
-                    <option value="upi">UPI / Digital Wallet</option>
+                    <option value="upi">UPI Account</option>
+                    <option value="wallet">Personal Wallet</option>
                     <option value="other">Other</option>
                   </select>
                 </div>
@@ -382,17 +487,19 @@ export const AccountsPage = () => {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Opening Balance (₹)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="0.00"
-                    value={openingBalance}
-                    onChange={(e) => setOpeningBalance(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500 text-xs text-slate-800"
-                  />
-                </div>
+                {!editingAccount && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Opening Balance (₹)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      placeholder="0.00"
+                      value={openingBalance}
+                      onChange={(e) => setOpeningBalance(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-brand-500 text-xs text-slate-800"
+                    />
+                  </div>
+                )}
               </div>
 
               <label className="flex items-center gap-2 cursor-pointer pt-1">
@@ -418,7 +525,7 @@ export const AccountsPage = () => {
                   disabled={submitting}
                   className="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs transition-all shadow-purple-sm disabled:opacity-50"
                 >
-                  {submitting ? 'Saving...' : 'Add Account'}
+                  {submitting ? 'Saving...' : editingAccount ? 'Save Changes' : 'Add Account'}
                 </button>
               </div>
             </form>
@@ -532,6 +639,81 @@ export const AccountsPage = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* ACCOUNT HISTORY MODAL */}
+      {historyAccount && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-purple-100 max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-purple-100">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">{historyAccount.accountName} History</h3>
+                <p className="text-xs text-slate-500">Account-wise income, expenses & transfers</p>
+              </div>
+              <button onClick={() => setHistoryAccount(null)} className="text-slate-400 hover:text-slate-700 p-1">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {historyLoading ? (
+              <div className="py-10 text-center text-xs text-slate-400">Loading account history...</div>
+            ) : (
+              <div className="mt-4 space-y-4">
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-100">
+                    <span className="text-emerald-700 font-semibold block">Account Income</span>
+                    <span className="text-base font-black text-emerald-800">
+                      ₹{Number(historyData?.summary?.totalCredit || 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-rose-50 border border-rose-100">
+                    <span className="text-rose-700 font-semibold block">Account Expenses</span>
+                    <span className="text-base font-black text-rose-800">
+                      ₹{Number(historyData?.summary?.totalDebit || 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <h4 className="text-xs font-extrabold text-slate-700 uppercase mb-2">Recent Transactions</h4>
+                  {(historyData?.transactions || []).length === 0 ? (
+                    <p className="text-xs text-slate-400 py-2">No linked transactions yet.</p>
+                  ) : (
+                    <div className="space-y-2 max-h-44 overflow-y-auto">
+                      {historyData.transactions.slice(0, 20).map((t) => (
+                        <div key={t._id} className="p-2.5 rounded-xl bg-slate-50 flex items-center justify-between text-xs">
+                          <div>
+                            <p className="font-bold text-slate-800">{t.title || t.category}</p>
+                            <p className="text-[10px] text-slate-400">{new Date(t.date).toLocaleDateString()} • {t.paymentMethod || 'UPI'}</p>
+                          </div>
+                          <span className={`font-black ${t.type === 'credit' ? 'text-emerald-600' : 'text-rose-600'}`}>
+                            {t.type === 'credit' ? '+' : '-'}₹{Number(t.amount || 0).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {(historyData?.transfers || []).length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-extrabold text-slate-700 uppercase mb-2">Transfers</h4>
+                    <div className="space-y-2 max-h-36 overflow-y-auto">
+                      {historyData.transfers.map((tr) => (
+                        <div key={tr._id} className="p-2.5 rounded-xl bg-purple-50/60 flex items-center justify-between text-xs">
+                          <div>
+                            <p className="font-semibold text-slate-800">{tr.notes || 'Account Transfer'}</p>
+                            <p className="text-[10px] text-slate-400">{new Date(tr.transferDate || tr.createdAt).toLocaleDateString()}</p>
+                          </div>
+                          <span className="font-black text-brand-700">₹{Number(tr.amount || 0).toLocaleString('en-IN')}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

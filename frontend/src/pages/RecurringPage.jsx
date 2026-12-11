@@ -19,7 +19,10 @@ import {
   Check,
   ChevronRight,
   Lock,
-  Users
+  Users,
+  Pause,
+  Play,
+  AlertCircle
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from '../services/api';
@@ -33,6 +36,9 @@ export const RecurringPage = () => {
 
   const [recurringList, setRecurringList] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
+  const [actionMsg, setActionMsg] = useState('');
+  const [payingId, setPayingId] = useState(null);
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('Active');
   const [dueFilter, setDueFilter] = useState('all'); // 'all' | 'upcoming' | 'overdue'
@@ -53,30 +59,38 @@ export const RecurringPage = () => {
   const [formTitle, setFormTitle] = useState('');
   const [formPaymentType, setFormPaymentType] = useState('EMI');
   const [formRecurrenceType, setFormRecurrenceType] = useState('Monthly');
+  const [formCustomIntervalDays, setFormCustomIntervalDays] = useState('30');
   const [formDueDate, setFormDueDate] = useState(new Date().toISOString().split('T')[0]);
   const [formStartDate, setFormStartDate] = useState(new Date().toISOString().split('T')[0]);
   const [formEndDate, setFormEndDate] = useState('');
   const [formAmount, setFormAmount] = useState('');
   const [formReason, setFormReason] = useState('');
   const [formAutoDebit, setFormAutoDebit] = useState(true);
+  const [formReminderDaysBefore, setFormReminderDaysBefore] = useState('3');
+  const [formOverdueReminderEnabled, setFormOverdueReminderEnabled] = useState(true);
+  const [formEditScope, setFormEditScope] = useState('future');
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
 
   const paymentCategories = [
     'EMI',
-    'Bank Loan',
-    'Personal Loan',
     'Home Loan',
     'Car Loan',
     'Gold Loan',
-    'Insurance',
-    'Subscription',
+    'Personal Loan',
+    'Education Loan',
+    'Bank Loan',
     'Rent',
+    'Insurance',
     'Electricity',
+    'Internet',
+    'Mobile Recharge',
+    'OTT Subscriptions',
+    'Subscription',
     'Other',
   ];
 
-  const recurrenceTypes = ['Daily', 'Weekly', 'Monthly', 'Quarterly', 'Yearly'];
+  const recurrenceTypes = ['Daily', 'Weekly', 'Monthly', 'Quarterly', 'Half-Yearly', 'Yearly', 'Custom'];
 
   // Fetch recurring list
   const getCustomerKey = () => (user?.phoneNumber || '').replace(/[^0-9]/g, '').slice(-10) || user?._id || user?.id || 'customer';
@@ -102,6 +116,7 @@ export const RecurringPage = () => {
   const fetchRecurring = async () => {
     try {
       setLoading(true);
+      setFetchError('');
       const params = {};
       if (categoryFilter !== 'All') params.paymentType = categoryFilter;
       if (statusFilter !== 'All') params.status = statusFilter;
@@ -118,11 +133,11 @@ export const RecurringPage = () => {
       if (res && res.success && Array.isArray(res.recurringPayments)) {
         if (res.recurringPayments.length > 0 || scope === 'family') {
           setRecurringList(res.recurringPayments);
-          if (scope === 'personal') {
+          if (scope === 'personal' && statusFilter === 'Active' && categoryFilter === 'All' && dueFilter === 'all') {
             localStorage.setItem(`rb_rec_${key}`, JSON.stringify(res.recurringPayments));
           }
         } else {
-          const isFilterActive = categoryFilter !== 'All' || statusFilter !== 'All' || dueFilter !== 'all';
+          const isFilterActive = categoryFilter !== 'All' || statusFilter !== 'Active' || dueFilter !== 'all';
           const cached = localStorage.getItem(`rb_rec_${key}`);
           if (!isFilterActive && cached) {
             try {
@@ -138,6 +153,7 @@ export const RecurringPage = () => {
       }
     } catch (err) {
       console.error('Fetch recurring error:', err);
+      setFetchError(err.message || 'Unable to load recurring schedules.');
       const key = getCustomerKey();
       const cached = localStorage.getItem(`rb_rec_${key}`);
       if (cached && scope === 'personal') {
@@ -177,12 +193,16 @@ export const RecurringPage = () => {
     setFormTitle('');
     setFormPaymentType('EMI');
     setFormRecurrenceType('Monthly');
+    setFormCustomIntervalDays('30');
     setFormDueDate(new Date().toISOString().split('T')[0]);
     setFormStartDate(new Date().toISOString().split('T')[0]);
     setFormEndDate('');
     setFormAmount('');
     setFormReason('');
     setFormAutoDebit(true);
+    setFormReminderDaysBefore('3');
+    setFormOverdueReminderEnabled(true);
+    setFormEditScope('future');
     setFormError('');
     setIsEditing(false);
     setSelectedItem(null);
@@ -217,6 +237,10 @@ export const RecurringPage = () => {
     setFormAmount(item.amount !== undefined ? String(item.amount) : '');
     setFormReason(item.reason || '');
     setFormAutoDebit(item.autoCreateDebit !== false);
+    setFormCustomIntervalDays(String(item.customIntervalDays || 30));
+    setFormReminderDaysBefore(String(item.reminderDaysBefore ?? 3));
+    setFormOverdueReminderEnabled(item.overdueReminderEnabled !== false);
+    setFormEditScope('future');
     setFormError('');
     setShowAddModal(true);
   };
@@ -235,18 +259,27 @@ export const RecurringPage = () => {
       return;
     }
 
+    if (formRecurrenceType === 'Custom' && (!formCustomIntervalDays || Number(formCustomIntervalDays) < 1)) {
+      setFormError('Custom interval must be at least 1 day.');
+      return;
+    }
+
     setFormSubmitting(true);
     try {
       const payload = {
         title: formTitle.trim(),
         paymentType: formPaymentType,
         recurrenceType: formRecurrenceType,
+        customIntervalDays: formRecurrenceType === 'Custom' ? Number(formCustomIntervalDays) : null,
         dueDate: formDueDate,
         startDate: formStartDate || formDueDate,
         endDate: formEndDate || null,
         amount: Number(formAmount),
         reason: formReason.trim(),
         autoCreateDebit: formAutoDebit,
+        reminderDaysBefore: Number(formReminderDaysBefore),
+        overdueReminderEnabled: formOverdueReminderEnabled,
+        editScope: isEditing ? formEditScope : 'future',
       };
 
       const itemId = selectedItem?._id || selectedItem?.id;
@@ -322,8 +355,27 @@ export const RecurringPage = () => {
     }
   };
 
+  // Toggle Pause / Resume
+  const handleTogglePause = async (item) => {
+    const nextStatus = item.status === 'Paused' ? 'Active' : 'Paused';
+    try {
+      await api.updateRecurringStatus(item._id, nextStatus);
+      setActionMsg(`Schedule "${item.title}" ${nextStatus === 'Paused' ? 'paused' : 'resumed'}.`);
+      setTimeout(() => setActionMsg(''), 3500);
+      fetchRecurring();
+    } catch (err) {
+      setFetchError(err.message || 'Failed to update schedule status.');
+    }
+  };
+
   // Mark as Paid
   const handleMarkAsPaid = async (item) => {
+    if (payingId) return;
+    if (item.status === 'Paused' || item.status === 'Completed') {
+      setFetchError(`Cannot pay a ${item.status.toLowerCase()} recurring schedule.`);
+      return;
+    }
+    setPayingId(item._id);
     try {
       const res = await api.markAsPaid(item._id, {
         paidDate: new Date(),
@@ -340,10 +392,13 @@ export const RecurringPage = () => {
         });
       } catch (e) {}
 
-      alert(res.message || 'Payment recorded successfully!');
+      setActionMsg(res.message || `Recorded ₹${Number(item.amount).toLocaleString('en-IN')} payment for ${item.title}.`);
+      setTimeout(() => setActionMsg(''), 4000);
       fetchRecurring();
     } catch (err) {
-      alert(err.message || 'Failed to record payment.');
+      setFetchError(err.message || 'Failed to record payment.');
+    } finally {
+      setPayingId(null);
     }
   };
 
@@ -484,25 +539,57 @@ export const RecurringPage = () => {
       )}
 
       {/* Due & Status Filter Row */}
-      <div className="flex flex-wrap items-center gap-2">
-        {[
-          { id: 'all', label: 'All Schedules' },
-          { id: 'upcoming', label: 'Upcoming (7 days)' },
-          { id: 'overdue', label: 'Overdue' },
-        ].map((df) => (
-          <button
-            key={df.id}
-            onClick={() => setDueFilter(df.id)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-              dueFilter === df.id
-                ? 'bg-slate-900 text-white'
-                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            {df.label}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            { id: 'all', label: 'All Schedules' },
+            { id: 'upcoming', label: 'Upcoming (7 days)' },
+            { id: 'overdue', label: 'Overdue' },
+          ].map((df) => (
+            <button
+              key={df.id}
+              onClick={() => setDueFilter(df.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                dueFilter === df.id
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              {df.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="inline-flex p-1 rounded-xl bg-brand-50/70 border border-brand-100">
+          {['Active', 'Paused', 'Completed', 'All'].map((st) => (
+            <button
+              key={st}
+              onClick={() => setStatusFilter(st)}
+              className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                statusFilter === st
+                  ? 'bg-brand-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-brand-800'
+              }`}
+            >
+              {st}
+            </button>
+          ))}
+        </div>
       </div>
+
+      {fetchError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between text-xs text-rose-700">
+          <span className="flex items-center gap-2 font-semibold"><AlertCircle className="w-4 h-4 shrink-0" /> {fetchError}</span>
+          <button onClick={fetchRecurring} className="px-3 py-1 rounded-lg bg-white border border-rose-200 font-bold">Retry</button>
+        </div>
+      )}
+
+      {actionMsg && (
+        <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2 text-xs font-bold text-emerald-700">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{actionMsg}</span>
+        </div>
+      )}
 
       {/* Category Pills Filter */}
       <div id="rec-categories" className="flex items-center gap-2 overflow-x-auto pb-1">
@@ -601,6 +688,15 @@ export const RecurringPage = () => {
                       </button>
                       {!item.isReadOnly ? (
                         <>
+                          {item.status !== 'Completed' && (
+                            <button
+                              onClick={() => handleTogglePause(item)}
+                              className={`p-1.5 rounded-lg ${item.status === 'Paused' ? 'text-emerald-600 bg-emerald-50' : 'text-amber-600 hover:bg-amber-50'}`}
+                              title={item.status === 'Paused' ? 'Resume Schedule' : 'Pause Schedule'}
+                            >
+                              {item.status === 'Paused' ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+                            </button>
+                          )}
                           <button
                             onClick={() => handleOpenEdit(item)}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-brand-700 hover:bg-brand-50"
@@ -668,7 +764,11 @@ export const RecurringPage = () => {
                   <div className="flex items-center justify-between">
                     <span
                       className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full ${
-                        isDueToday
+                        item.status === 'Paused'
+                          ? 'bg-amber-100 text-amber-800'
+                          : item.status === 'Completed'
+                          ? 'bg-slate-100 text-slate-600'
+                          : isDueToday
                           ? 'bg-rose-100 text-rose-700 animate-pulse'
                           : isOverdue
                           ? 'bg-rose-50 text-rose-600'
@@ -677,8 +777,12 @@ export const RecurringPage = () => {
                           : 'bg-emerald-50 text-emerald-700'
                       }`}
                     >
-                      {isDueToday
-                        ? '🚨 Due Today'
+                      {item.status === 'Paused'
+                        ? 'Paused'
+                        : item.status === 'Completed'
+                        ? 'Completed'
+                        : isDueToday
+                        ? 'Due Today'
                         : isOverdue
                         ? `Overdue by ${Math.abs(item.diffDays)} days`
                         : `Due in ${item.diffDays} days`}
@@ -687,12 +791,13 @@ export const RecurringPage = () => {
                     {/* Mark as Paid Button (Owner Only) */}
                     {!item.isReadOnly ? (
                       <button
+                        disabled={payingId === item._id || item.status === 'Paused' || item.status === 'Completed'}
                         onClick={() => handleMarkAsPaid(item)}
-                        className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-1 hover:scale-102"
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-1 hover:scale-102"
                         title="Records debit expense and advances next due date"
                       >
                         <Check className="w-3.5 h-3.5 text-white stroke-[2.5]" />
-                        <span>Mark as Paid</span>
+                        <span>{payingId === item._id ? 'Paying...' : 'Mark as Paid'}</span>
                       </button>
                     ) : (
                       <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-1">
@@ -850,6 +955,68 @@ export const RecurringPage = () => {
                   />
                 </div>
               </div>
+
+              {formRecurrenceType === 'Custom' && (
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Custom Interval (Days) *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={formCustomIntervalDays}
+                    onChange={(e) => setFormCustomIntervalDays(e.target.value)}
+                    placeholder="e.g. 45"
+                    className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500 text-slate-900"
+                  />
+                </div>
+              )}
+
+              {/* Reminder & Edit Scope */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Remind Before (Days)
+                  </label>
+                  <select
+                    value={formReminderDaysBefore}
+                    onChange={(e) => setFormReminderDaysBefore(e.target.value)}
+                    className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 text-slate-900"
+                  >
+                    <option value="0">On due date only</option>
+                    <option value="1">1 day before</option>
+                    <option value="3">3 days before (Default)</option>
+                    <option value="7">7 days before</option>
+                  </select>
+                </div>
+
+                {isEditing && (
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                      Apply Edit To
+                    </label>
+                    <select
+                      value={formEditScope}
+                      onChange={(e) => setFormEditScope(e.target.value)}
+                      className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 text-slate-900"
+                    >
+                      <option value="future">This & Future Occurrences</option>
+                      <option value="single">Next Occurrence Only</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={formOverdueReminderEnabled}
+                  onChange={(e) => setFormOverdueReminderEnabled(e.target.checked)}
+                  className="w-4 h-4 text-brand-600 rounded border-slate-300"
+                />
+                <span className="font-semibold">Send overdue alerts if not paid by due date</span>
+              </label>
 
               {/* Reason / Notes */}
               <div>

@@ -5,6 +5,7 @@ const {
   getAccounts,
   createAccount,
   updateAccount,
+  getAccountHistory,
   transferBetweenAccounts,
   archiveAccount,
 } = require('../controllers/accountController');
@@ -16,10 +17,10 @@ router.route('/')
   .post(createAccount);
 
 router.post('/transfer', transferBetweenAccounts);
+router.get('/:id/history', getAccountHistory);
 
 router.route('/:id')
   .put(updateAccount)
   .delete(archiveAccount);
 
 module.exports = router;
-

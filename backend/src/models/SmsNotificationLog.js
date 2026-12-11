@@ -19,8 +19,12 @@ const smsNotificationLogSchema = new mongoose.Schema(
       enum: [
         'recurring_payment_3_days_before',
         'recurring_payment_due_today',
+        'recurring_payment_overdue',
+        'budget_50_alert',
+        'budget_80_alert',
         'budget_reached',
         'budget_exceeded',
+        'goal_completed',
       ],
       required: true,
       index: true,

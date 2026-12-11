@@ -31,14 +31,33 @@ const workspaceRoutes = require('./routes/workspaceRoutes');
 const planningRoutes = require('./routes/planningRoutes');
 const loanRoutes = require('./routes/loanRoutes');
 const adminRoutes = require('./routes/adminRoutes');
+const assistantRoutes = require('./routes/assistantRoutes');
+const { protect } = require('./middleware/authMiddleware');
 
 const app = express();
 
-// Global CORS Middleware - Ensures zero CORS issues on all origins, headers & preflights
+// Configured CORS Middleware
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://frontend-phi-henna-0nw5qh5hd3.vercel.app',
+  'http://localhost:3000',
+  'http://localhost:4173',
+  'http://localhost:4174',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+];
+const envAllowed = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const allowedOriginsSet = new Set([...DEFAULT_ALLOWED_ORIGINS, ...envAllowed]);
+
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin;
+  if (!origin || allowedOriginsSet.has(origin) || origin.endsWith('.vercel.app') || process.env.ALLOW_ALL_CORS === 'true') {
+    res.setHeader('Access-Control-Allow-Origin', origin || '*');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH');
-  res.setHeader('Access-Control-Allow-Headers', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-platform, x-device-name, x-cron-key');
   res.setHeader('Access-Control-Max-Age', '86400');
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -63,8 +82,26 @@ const limiter = rateLimit({
 });
 app.use('/api', limiter);
 
-// Static files (Receipts, Invoices, Attachments)
-app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
+// Protected static files (Receipts, Invoices, Attachments require valid auth token via header or ?token=)
+app.use(
+  '/uploads',
+  (req, res, next) => {
+    if (!req.headers.authorization && req.query?.token) {
+      req.headers.authorization = `Bearer ${req.query.token}`;
+    }
+    return protect(req, res, next);
+  },
+  express.static(path.join(__dirname, '../uploads'))
+);
+
+// Public Play Store Compliance Pages (Privacy Policy & Account Deletion Instructions)
+app.get('/privacy-policy', (req, res) => {
+  res.status(200).send(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy Policy — ERM Every Rupee Matters</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;line-height:1.6;color:#1e293b}h1,h2{color:#5b21b6}</style></head><body><h1>Privacy Policy — ERM (Every Rupee Matters)</h1><p>Effective Date: December 2026</p><p>ERM – Every Rupee Matters ("we", "our") respects your financial privacy. We collect only the information required to provide personal and family ledger management: your mobile number for OTP login, profile details you enter, financial entries you record, optional receipt attachments, and push notification tokens if enabled.</p><h2>How We Use Data</h2><ul><li>Authenticate your account securely and maintain session integrity across devices.</li><li>Compute personal budgets, recurring payment reminders, savings progress, and authorized Head-of-Family shared analytics.</li><li>Deliver payment due reminders and budget threshold alerts via in-app, push, or configured SMS alerts with your consent.</li></ul><h2>Data Sharing & Security</h2><p>We do not sell your financial records to third parties or advertisers. Data is transmitted exclusively over HTTPS and protected with strict user-level ownership checks.</p><h2>Account & Data Deletion</h2><p>You can permanently delete your account and associated personal financial records directly inside the app under <strong>Profile → Delete Account</strong> or by visiting <a href="/account-deletion">Account Deletion</a>.</p><p>Support Contact: support@rbnextwave.com</p></body></html>`);
+});
+
+app.get('/account-deletion', (req, res) => {
+  res.status(200).send(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account Deletion — ERM Every Rupee Matters</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;line-height:1.6;color:#1e293b}h1,h2{color:#5b21b6}</style></head><body><h1>Account & Data Deletion — ERM (Every Rupee Matters)</h1><p>You may request permanent deletion of your ERM account and personal financial records at any time:</p><h2>Option 1: In-App Self-Service (Instant)</h2><ol><li>Open ERM – Every Rupee Matters (Web or Android App).</li><li>Sign in with your mobile number.</li><li>Navigate to <strong>Profile → Danger Zone → Delete My Account</strong>.</li><li>Type <code>DELETE</code> and confirm. All personal transactions, budgets, recurring schedules, loans, savings goals, accounts, notifications, and active device sessions are deleted immediately.</li></ol><h2>Option 2: Web Request</h2><p>Visit <a href="https://frontend-phi-henna-0nw5qh5hd3.vercel.app/delete-account">https://frontend-phi-henna-0nw5qh5hd3.vercel.app/delete-account</a> or email <strong>support@rbnextwave.com</strong> from your registered contact with subject "Delete ERM Account".</p></body></html>`);
+});
 
 // Health Check API (No DB required)
 app.get('/api/health', (req, res) => {
@@ -105,6 +142,7 @@ app.use('/api/workspaces', workspaceRoutes);
 app.use('/api/planning', planningRoutes);
 app.use('/api/loans', loanRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/assistant', assistantRoutes);
 
 // Daily Cron Job for Recurring Payment Due-Date Reminders & SMS Retries (Only on persistent server)
 if (process.env.VERCEL !== '1') {

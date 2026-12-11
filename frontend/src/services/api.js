@@ -32,7 +32,7 @@ const handleResponse = async (res) => {
       // never on background polling (notifications, status checks)
       const isCoreAuthCheck = res.url.includes('/auth/me');
       const isBackgroundCall = res.url.includes('/notifications') || res.url.includes('/tutorial-status');
-      if (isCoreAuthCheck && !isBackgroundCall) {
+      if (isCoreAuthCheck && !isBackgroundCall && !localStorage.getItem('rb_refresh_token')) {
         localStorage.removeItem('rb_token');
         localStorage.removeItem('rb_user');
         window.dispatchEvent(new Event('rb_unauthorized'));
@@ -247,9 +247,10 @@ export const api = {
     return handleResponse(res);
   },
 
-  // Dashboard Summary
-  getDashboardSummary: async () => {
-    const res = await fetch(`${BASE_URL}/dashboard/summary`, {
+  // Dashboard Summary (supports weekly / monthly / yearly)
+  getDashboardSummary: async (params = {}) => {
+    const query = new URLSearchParams(params).toString();
+    const res = await fetch(`${BASE_URL}/dashboard/summary${query ? `?${query}` : ''}`, {
       headers: { ...getAuthHeaders() },
     });
     return handleResponse(res);
@@ -672,6 +673,213 @@ export const api = {
   getSmsNotificationLogs: async (limit = 15) => {
     const res = await fetch(`${BASE_URL}/notifications/sms-logs?limit=${limit}`, {
       headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  // Receipt / Upload Authenticated URL Helper
+  getReceiptUrl: (attachmentUrl) => {
+    if (!attachmentUrl) return '';
+    if (attachmentUrl.startsWith('http://') || attachmentUrl.startsWith('https://')) return attachmentUrl;
+    const token = localStorage.getItem('rb_token');
+    const originBase = BASE_URL.replace(/\/api$/, '');
+    const sep = attachmentUrl.includes('?') ? '&' : '?';
+    return token ? `${originBase}${attachmentUrl}${sep}token=${encodeURIComponent(token)}` : `${originBase}${attachmentUrl}`;
+  },
+
+  // Categories & Offline Sync
+  getCategories: async () => {
+    const res = await fetch(`${BASE_URL}/transactions/categories`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  addCustomCategory: async (type, name) => {
+    const res = await fetch(`${BASE_URL}/transactions/categories`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ type, name }),
+    });
+    return handleResponse(res);
+  },
+
+  syncOfflineTransactions: async (transactions) => {
+    const res = await fetch(`${BASE_URL}/transactions/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ transactions }),
+    });
+    return handleResponse(res);
+  },
+
+  exportTransactionsFile: async (params = {}, format = 'xlsx') => {
+    const query = new URLSearchParams({ ...params, format }).toString();
+    const res = await fetch(`${BASE_URL}/transactions/export?${query}`, {
+      headers: { ...getAuthHeaders() },
+    });
+    if (!res.ok) throw new Error('Export failed.');
+    return res.blob();
+  },
+
+  // Recurring Status (Pause / Resume)
+  updateRecurringStatus: async (id, status) => {
+    const res = await fetch(`${BASE_URL}/recurring/${id}/status`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ status }),
+    });
+    return handleResponse(res);
+  },
+
+  // Accounts History
+  getAccountHistory: async (id) => {
+    const res = await fetch(`${BASE_URL}/accounts/${id}/history`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  // Family Edit & Leave
+  updateFamilyWorkspace: async (workspaceId, data) => {
+    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(data),
+    });
+    return handleResponse(res);
+  },
+
+  leaveFamilyWorkspace: async (workspaceId) => {
+    const res = await fetch(`${BASE_URL}/workspaces/family/${workspaceId}/leave`, {
+      method: 'POST',
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  // Savings Goals Edit
+  updateSavingsGoal: async (id, data) => {
+    const res = await fetch(`${BASE_URL}/planning/savings-goals/${id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(data),
+    });
+    return handleResponse(res);
+  },
+
+  // Notifications Delete & Clear
+  deleteNotification: async (id) => {
+    const res = await fetch(`${BASE_URL}/notifications/${id}`, {
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  clearNotifications: async (scope = 'read') => {
+    const res = await fetch(`${BASE_URL}/notifications?scope=${scope}`, {
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  // Preferences, Security Sessions, Account Deletion
+  updatePreferences: async (data) => {
+    const res = await fetch(`${BASE_URL}/profile/preferences`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(data),
+    });
+    return handleResponse(res);
+  },
+
+  getSessions: async () => {
+    const res = await fetch(`${BASE_URL}/auth/sessions`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  revokeSession: async (sessionId) => {
+    const res = await fetch(`${BASE_URL}/auth/sessions/${sessionId}`, {
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  refreshSession: async (refreshToken) => {
+    const res = await fetch(`${BASE_URL}/auth/refresh`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ refreshToken }),
+    });
+    return handleResponse(res);
+  },
+
+  logoutSession: async (refreshToken = null) => {
+    const res = await fetch(`${BASE_URL}/auth/logout`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+    });
+    return handleResponse(res);
+  },
+
+  logoutAll: async () => {
+    const res = await fetch(`${BASE_URL}/auth/logout-all`, {
+      method: 'POST',
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
+  },
+
+  deleteAccount: async (confirmText = 'DELETE') => {
+    const res = await fetch(`${BASE_URL}/profile/account`, {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ confirmText }),
+    });
+    return handleResponse(res);
+  },
+
+  // AI Financial Assistant
+  queryAssistant: async (question) => {
+    const res = await fetch(`${BASE_URL}/assistant/query`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ question }),
     });
     return handleResponse(res);
   },

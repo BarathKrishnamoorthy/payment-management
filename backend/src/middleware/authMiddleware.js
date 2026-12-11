@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User = require('../models/User');
+const UserSession = require('../models/UserSession');
 const fallbackStore = require('../utils/fallbackStore');
 
 const protect = async (req, res, next) => {
@@ -51,9 +52,9 @@ const protect = async (req, res, next) => {
       if (mongoose.connection.readyState === 1) {
         try {
           if (mongoose.isValidObjectId(rawId)) {
-            req.user = await User.findById(rawId).select('-otp -otpExpiry');
+            req.user = await User.findById(rawId).select('-otp -otpExpiry -otpAttempts -otpLockedUntil');
           } else if (cleanPhone && cleanPhone.length === 10) {
-            req.user = await User.findOne({ phoneNumber: cleanPhone }).select('-otp -otpExpiry');
+            req.user = await User.findOne({ phoneNumber: cleanPhone }).select('-otp -otpExpiry -otpAttempts -otpLockedUntil');
           }
         } catch (e) {
           console.warn('[AuthMiddleware] DB user query error:', e.message);
@@ -61,6 +62,24 @@ const protect = async (req, res, next) => {
 
         if (!req.user) {
           return res.status(401).json({ success: false, message: 'Not authorized, user account not found.' });
+        }
+
+        // Verify session revocation if token carries a session ID (sid)
+        if (decoded.sid && mongoose.isValidObjectId(decoded.sid)) {
+          const activeSession = await UserSession.findOne({
+            _id: decoded.sid,
+            user: req.user._id,
+            isActive: true,
+            expiresAt: { $gt: new Date() },
+          }).select('_id');
+
+          if (!activeSession) {
+            return res.status(401).json({
+              success: false,
+              message: 'Session has been logged out or expired. Please sign in again.',
+            });
+          }
+          req.sessionId = String(activeSession._id);
         }
       } else {
         // Fallback store lookup only when DB is offline
@@ -84,7 +103,7 @@ const protect = async (req, res, next) => {
           });
         }
 
-        // 2. Track platform & real-time activity
+        // 2. Track platform & real-time activity safely via updateOne (avoids ParallelSaveError)
         const platformHeader = (req.headers['x-platform'] || '').toLowerCase();
         const platform = ['android', 'ios', 'website'].includes(platformHeader)
           ? platformHeader
@@ -96,10 +115,19 @@ const protect = async (req, res, next) => {
         req.user.lastActiveAt = now;
         req.user.platform = platform;
 
-        // Async non-blocking save of lastActiveAt & platform
         try {
-          if (req.user.save) {
-            req.user.save().catch(() => {});
+          if (mongoose.connection.readyState === 1 && req.user._id) {
+            User.updateOne(
+              { _id: req.user._id },
+              { $set: { lastActiveAt: now, platform } }
+            ).catch(() => {});
+
+            if (req.sessionId) {
+              UserSession.updateOne(
+                { _id: req.sessionId },
+                { $set: { lastUsedAt: now } }
+              ).catch(() => {});
+            }
           } else {
             fallbackStore.updateUser(req.user._id || req.user.id, {
               lastActiveAt: now.toISOString(),
@@ -107,7 +135,6 @@ const protect = async (req, res, next) => {
             });
           }
 
-          // Log user activity in fallbackStore / DB
           fallbackStore.logUserActivity({
             userId: req.user._id || req.user.id,
             phoneNumber: req.user.phoneNumber,

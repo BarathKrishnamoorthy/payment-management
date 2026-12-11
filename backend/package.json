@@ -10,7 +10,9 @@
     "test:audit": "node test_suite.js",
     "test:family": "node tests/family_module.test.js",
     "test:sms": "node tests/sms_notifications.test.js",
-    "migrate:family": "node src/migrations/migrateFamilyMembers.js"
+    "test:erm": "node tests/comprehensive_erm.test.js",
+    "migrate:family": "node src/migrations/migrateFamilyMembers.js",
+    "migrate:production": "node src/migrations/migrateProductionSchema.js"
   },
   "keywords": [
     "payment",
