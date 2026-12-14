@@ -742,7 +742,7 @@ const deleteAccount = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Your ERM account and associated personal financial records have been permanently deleted.',
+      message: 'Your My Money Notes account and associated personal financial records have been permanently deleted.',
     });
   } catch (err) {
     console.error('[Auth] deleteAccount error:', err);

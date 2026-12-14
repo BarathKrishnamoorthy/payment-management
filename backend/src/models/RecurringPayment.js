@@ -144,7 +144,8 @@ const recurringPaymentSchema = new mongoose.Schema(
 );
 
 recurringPaymentSchema.index({ user: 1, nextDueDate: 1 });
-recurringPaymentSchema.index({ user: 1, status: 1 });
+recurringPaymentSchema.index({ user: 1, status: 1, nextDueDate: 1 });
+recurringPaymentSchema.index({ status: 1, nextDueDate: 1 });
 recurringPaymentSchema.index({ familyId: 1, status: 1, nextDueDate: 1 });
 
 recurringPaymentSchema.pre('validate', function (next) {

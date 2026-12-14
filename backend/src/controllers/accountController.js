@@ -3,6 +3,8 @@ const Account = require('../models/Account');
 const Transaction = require('../models/Transaction');
 const fallbackStore = require('../utils/fallbackStore');
 const { toPaise, fromPaise, subtractAmounts, addAmounts } = require('../utils/money');
+const { withDbTransaction, atomicAdjustAccountBalance } = require('../utils/dbTransaction');
+const { appCache } = require('../utils/cache');
 
 const isDbReady = () => mongoose.connection.readyState === 1;
 
@@ -17,7 +19,7 @@ const getAccounts = async (req, res) => {
       return res.status(200).json({ success: true, accounts, isDbConnected: false });
     }
 
-    let accounts = await Account.find({ user: userId, status: 'active' }).sort({ isDefault: -1, createdAt: -1 });
+    let accounts = await Account.find({ user: userId, status: 'active' }).sort({ isDefault: -1, createdAt: -1 }).lean();
 
     // Auto-create default Cash account if customer has none
     if (accounts.length === 0) {
@@ -65,8 +67,9 @@ const getAccounts = async (req, res) => {
 
     const enriched = accounts.map((acc) => {
       const s = statsByAcc[String(acc._id)] || { totalIncome: 0, totalExpenses: 0, transactionCount: 0 };
+      const plain = typeof acc.toObject === 'function' ? acc.toObject() : acc;
       return {
-        ...acc.toObject(),
+        ...plain,
         totalIncome: s.totalIncome,
         totalExpenses: s.totalExpenses,
         transactionCount: s.transactionCount,
@@ -285,73 +288,93 @@ const transferBetweenAccounts = async (req, res) => {
       });
     }
 
-    const fromAcc = await Account.findOne({ _id: fromAccountId, user: userId, status: 'active' });
-    const toAcc = await Account.findOne({ _id: toAccountId, user: userId, status: 'active' });
+    const result = await withDbTransaction(async (session) => {
+      const fromAccExists = await Account.findOne({ _id: fromAccountId, user: userId, status: 'active' }).session(session);
+      const toAccExists = await Account.findOne({ _id: toAccountId, user: userId, status: 'active' }).session(session);
 
-    if (!fromAcc || !toAcc) {
-      return res.status(404).json({ success: false, message: 'Source or destination account not found.' });
-    }
+      if (!fromAccExists || !toAccExists) {
+        const notFoundErr = new Error('Source or destination account not found.');
+        notFoundErr.statusCode = 404;
+        throw notFoundErr;
+      }
 
-    const fromPaiseBalance = toPaise(fromAcc.currentBalance || 0);
-    if (fromPaiseBalance < transferPaise) {
-      return res.status(400).json({
-        success: false,
-        message: `Insufficient balance in ${fromAcc.accountName}. Available: ₹${fromPaise(fromPaiseBalance).toLocaleString('en-IN')}.`,
+      // Atomic conditional debit prevents race condition / negative overdraft under concurrent transfers
+      const updatedFrom = await atomicAdjustAccountBalance({
+        accountId: fromAccountId,
+        userId,
+        deltaPaise: -transferPaise,
+        requireSufficientBalance: true,
+        session,
       });
-    }
 
-    // Update balances using exact integer minor units (paise)
-    const nextFromPaise = fromPaiseBalance - transferPaise;
-    const nextToPaise = toPaise(toAcc.currentBalance || 0) + transferPaise;
+      if (!updatedFrom) {
+        const balPaise = toPaise(fromAccExists.currentBalance || 0);
+        const lowErr = new Error(
+          `Insufficient balance in ${fromAccExists.accountName}. Available: ₹${fromPaise(balPaise).toLocaleString('en-IN')}.`
+        );
+        lowErr.statusCode = 400;
+        throw lowErr;
+      }
 
-    // 1. Debit Source Transfer entry
-    await Transaction.create({
-      user: userId,
-      accountId: fromAcc._id,
-      toAccountId: toAcc._id,
-      type: 'transfer',
-      transferGroupId,
-      amount: transferAmount,
-      amountPaise: transferPaise,
-      date: txDate,
-      category: 'Transfer',
-      title: `Transfer to ${toAcc.accountName}`,
-      reason: notes || `Transfer to ${toAcc.accountName}`,
-      source: 'transfer',
+      const updatedTo = await atomicAdjustAccountBalance({
+        accountId: toAccountId,
+        userId,
+        deltaPaise: transferPaise,
+        requireSufficientBalance: false,
+        session,
+      });
+
+      await Transaction.create(
+        [
+          {
+            user: userId,
+            accountId: fromAccExists._id,
+            toAccountId: toAccExists._id,
+            type: 'transfer',
+            transferGroupId,
+            amount: transferAmount,
+            amountPaise: transferPaise,
+            date: txDate,
+            category: 'Transfer',
+            title: `Transfer to ${toAccExists.accountName}`,
+            reason: notes || `Transfer to ${toAccExists.accountName}`,
+            source: 'transfer',
+          },
+          {
+            user: userId,
+            accountId: toAccExists._id,
+            toAccountId: fromAccExists._id,
+            type: 'transfer',
+            transferGroupId,
+            amount: transferAmount,
+            amountPaise: transferPaise,
+            date: txDate,
+            category: 'Transfer',
+            title: `Transfer from ${fromAccExists.accountName}`,
+            reason: notes || `Transfer from ${fromAccExists.accountName}`,
+            source: 'transfer',
+          },
+        ],
+        session ? { session } : undefined
+      );
+
+      return { fromAcc: updatedFrom, toAcc: updatedTo };
     });
 
-    // 2. Credit Destination Transfer entry
-    await Transaction.create({
-      user: userId,
-      accountId: toAcc._id,
-      toAccountId: fromAcc._id,
-      type: 'transfer',
-      transferGroupId,
-      amount: transferAmount,
-      amountPaise: transferPaise,
-      date: txDate,
-      category: 'Transfer',
-      title: `Transfer from ${fromAcc.accountName}`,
-      reason: notes || `Transfer from ${fromAcc.accountName}`,
-      source: 'transfer',
-    });
-
-    fromAcc.currentBalance = fromPaise(nextFromPaise);
-    fromAcc.currentBalancePaise = nextFromPaise;
-    toAcc.currentBalance = fromPaise(nextToPaise);
-    toAcc.currentBalancePaise = nextToPaise;
-    await fromAcc.save();
-    await toAcc.save();
+    appCache.invalidateUser(userId);
 
     res.status(200).json({
       success: true,
-      message: `Successfully transferred ₹${transferAmount.toLocaleString('en-IN')} from ${fromAcc.accountName} to ${toAcc.accountName}!`,
+      message: `Successfully transferred ₹${transferAmount.toLocaleString('en-IN')} from ${result.fromAcc.accountName} to ${result.toAcc.accountName}!`,
       transferGroupId,
-      fromAccount: fromAcc,
-      toAccount: toAcc,
+      fromAccount: result.fromAcc,
+      toAccount: result.toAcc,
       isDbConnected: true,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     console.error('[Account] transfer error:', err);
     res.status(500).json({ success: false, message: 'Server error processing transfer.' });
   }

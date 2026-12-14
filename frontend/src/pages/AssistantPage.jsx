@@ -19,8 +19,8 @@ export const AssistantPage = () => {
   const [messages, setMessages] = useState([
     {
       role: 'assistant',
-      text: 'Hello! I am your ERM Financial Assistant. Ask me anything about your own income, expenses, budgets, savings capacity, or upcoming recurring dues.',
-      disclaimer: 'All calculations use only your authenticated ERM ledger records.',
+      text: 'Hello! I am your My Money Notes Financial Assistant. Ask me anything about your own income, expenses, budgets, savings capacity, or upcoming recurring dues.',
+      disclaimer: 'All calculations use only your authenticated My Money Notes ledger records.',
     },
   ]);
 

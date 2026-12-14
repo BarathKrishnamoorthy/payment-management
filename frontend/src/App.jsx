@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { Navbar } from './components/common/Navbar';
@@ -7,30 +7,34 @@ import { NotificationDrawer } from './components/common/NotificationDrawer';
 import { ModuleGuidanceModal } from './components/guidance/ModuleGuidanceModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { AuthPage } from './pages/AuthPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { TransactionsPage } from './pages/TransactionsPage';
-import { RecurringPage } from './pages/RecurringPage';
-import { ReportsPage } from './pages/ReportsPage';
-import { ProfilePage } from './pages/ProfilePage';
-import { AccountsPage } from './pages/AccountsPage';
-import { FamilyPage } from './pages/FamilyPage';
-import { PlanningPage } from './pages/PlanningPage';
-import { LoansPage } from './pages/LoansPage';
-import { AssistantPage } from './pages/AssistantPage';
-import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
-import { AccountDeletionPage } from './pages/AccountDeletionPage';
-import { NotFoundPage } from './pages/NotFoundPage';
 import { useOffline } from './context/OfflineContext';
 import { useLanguage } from './context/LanguageContext';
 import { AdminProtectedRoute } from './components/admin/AdminProtectedRoute';
-import { AdminLoginPage } from './pages/admin/AdminLoginPage';
-import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
-import { ActiveUsersPage } from './pages/admin/ActiveUsersPage';
-import { UserManagementPage } from './pages/admin/UserManagementPage';
-import { ActivityAnalyticsPage } from './pages/admin/ActivityAnalyticsPage';
-import { PlatformAnalyticsPage } from './pages/admin/PlatformAnalyticsPage';
-import { AdminReportsPage } from './pages/admin/AdminReportsPage';
 import { api } from './services/api';
+
+const lazyNamed = (loader, exportName) =>
+  React.lazy(() => loader().then((mod) => ({ default: mod[exportName] || mod.default })));
+
+const DashboardPage = lazyNamed(() => import('./pages/DashboardPage'), 'DashboardPage');
+const TransactionsPage = lazyNamed(() => import('./pages/TransactionsPage'), 'TransactionsPage');
+const RecurringPage = lazyNamed(() => import('./pages/RecurringPage'), 'RecurringPage');
+const ReportsPage = lazyNamed(() => import('./pages/ReportsPage'), 'ReportsPage');
+const ProfilePage = lazyNamed(() => import('./pages/ProfilePage'), 'ProfilePage');
+const AccountsPage = lazyNamed(() => import('./pages/AccountsPage'), 'AccountsPage');
+const FamilyPage = lazyNamed(() => import('./pages/FamilyPage'), 'FamilyPage');
+const PlanningPage = lazyNamed(() => import('./pages/PlanningPage'), 'PlanningPage');
+const LoansPage = lazyNamed(() => import('./pages/LoansPage'), 'LoansPage');
+const AssistantPage = lazyNamed(() => import('./pages/AssistantPage'), 'AssistantPage');
+const PrivacyPolicyPage = lazyNamed(() => import('./pages/PrivacyPolicyPage'), 'PrivacyPolicyPage');
+const AccountDeletionPage = lazyNamed(() => import('./pages/AccountDeletionPage'), 'AccountDeletionPage');
+const NotFoundPage = lazyNamed(() => import('./pages/NotFoundPage'), 'NotFoundPage');
+const AdminLoginPage = lazyNamed(() => import('./pages/admin/AdminLoginPage'), 'AdminLoginPage');
+const AdminDashboardPage = lazyNamed(() => import('./pages/admin/AdminDashboardPage'), 'AdminDashboardPage');
+const ActiveUsersPage = lazyNamed(() => import('./pages/admin/ActiveUsersPage'), 'ActiveUsersPage');
+const UserManagementPage = lazyNamed(() => import('./pages/admin/UserManagementPage'), 'UserManagementPage');
+const ActivityAnalyticsPage = lazyNamed(() => import('./pages/admin/ActivityAnalyticsPage'), 'ActivityAnalyticsPage');
+const PlatformAnalyticsPage = lazyNamed(() => import('./pages/admin/PlatformAnalyticsPage'), 'PlatformAnalyticsPage');
+const AdminReportsPage = lazyNamed(() => import('./pages/admin/AdminReportsPage'), 'AdminReportsPage');
 
 // Branded loading spinner
 const LoadingScreen = () => (
@@ -39,10 +43,10 @@ const LoadingScreen = () => (
       <img src="/logo-icon.png" alt="Logo" className="w-full h-full object-contain rounded-xl" />
     </div>
     <p className="text-sm font-bold tracking-wider text-brand-200">
-      Loading Payment Management...
+      Loading My Money Notes...
     </p>
     <p className="text-xs text-brand-400 mt-1 font-medium">
-      Every Rupee Matters
+      Personal & Family Finance Ledger
     </p>
   </div>
 );
@@ -87,11 +91,21 @@ const AppLayout = ({ children, activeModule }) => {
   };
 
   useEffect(() => {
-    if (isAuthenticated) {
-      fetchNotifications();
-      const timer = setInterval(fetchNotifications, 30000);
-      return () => clearInterval(timer);
-    }
+    if (!isAuthenticated) return;
+    fetchNotifications();
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchNotifications();
+      }
+    }, 60000);
+    const onVisible = () => {
+      if (!document.hidden) fetchNotifications();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [isAuthenticated]);
 
   const handleMarkRead = async (id) => {
@@ -268,6 +282,7 @@ export function App() {
   const navigate = useNavigate();
 
   return (
+    <Suspense fallback={<LoadingScreen />}>
     <Routes>
       {/* 1. Public Authentication Route */}
       <Route
@@ -439,6 +454,7 @@ export function App() {
       {/* 6. 404 Catch-All Page */}
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
+    </Suspense>
   );
 }
 

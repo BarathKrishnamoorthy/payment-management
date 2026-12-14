@@ -347,7 +347,7 @@ const sendRealOtp = async (phoneNumber, otp) => {
   const tenDigitPhone = normalized.valid ? normalized.tenDigit : String(phoneNumber || '').replace(/[^0-9]/g, '').slice(-10);
   const internationalPhone = normalized.valid ? normalized.e164 : `+91${tenDigitPhone}`;
 
-  const messageText = `Your Every Rupee Matters (ERM) verification code is: ${otp}. Valid for 10 minutes. Do not share this OTP with anyone.`;
+  const messageText = `Your My Money Notes verification code is: ${otp}. Valid for 10 minutes. Do not share this OTP with anyone.`;
 
   // 1. TWILIO (Official SDK & REST)
   const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();

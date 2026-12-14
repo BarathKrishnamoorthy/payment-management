@@ -61,21 +61,21 @@ export const AdminLayout = ({ children }) => {
                 <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-white p-1 border border-purple-200 shadow-purple-xs flex items-center justify-center transition-transform group-hover:scale-105">
                   <img
                     src="/logo-icon.png"
-                    alt="ERM Emblem"
+                    alt="My Money Notes Emblem"
                     className="w-full h-full object-contain"
                   />
                 </div>
                 <div>
                   <div className="flex items-center gap-1.5">
                     <span className="font-extrabold text-sm sm:text-base tracking-tight text-[#63278D]">
-                      ERM
+                      My Money Notes
                     </span>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-purple-100 text-brand-800 border border-purple-200">
                       ADMIN PORTAL
                     </span>
                   </div>
                   <p className="text-[10px] text-slate-400 font-semibold tracking-wide">
-                    Every Rupee Matters • Central Control
+                    My Money Notes • Central Control
                   </p>
                 </div>
               </div>

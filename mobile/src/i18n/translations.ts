@@ -11,7 +11,7 @@ export const SUPPORTED_LANGUAGES: Array<{ code: LangCode; label: string; nativeL
 
 export const MOBILE_TRANSLATIONS: Record<LangCode, Record<string, string>> = {
   en: {
-    appName: 'ERM – Every Rupee Matters',
+    appName: 'My Money Notes',
     dashboard: 'Home',
     transactions: 'Txns',
     planning: 'Budgets',
@@ -33,7 +33,7 @@ export const MOBILE_TRANSLATIONS: Record<LangCode, Record<string, string>> = {
     privacyPolicy: 'Privacy Policy',
   },
   ta: {
-    appName: 'ERM – ஒவ்வொரு ரூபாயும் முக்கியம்',
+    appName: 'My Money Notes – ஒவ்வொரு ரூபாயும் முக்கியம்',
     dashboard: 'முகப்பு',
     transactions: 'பரிவர்த்தனை',
     planning: 'பட்ஜெட்',
@@ -55,7 +55,7 @@ export const MOBILE_TRANSLATIONS: Record<LangCode, Record<string, string>> = {
     privacyPolicy: 'தனியுரிமைக் கொள்கை',
   },
   hi: {
-    appName: 'ERM – हर रुपया मायने रखता है',
+    appName: 'My Money Notes – हर रुपया मायने रखता है',
     dashboard: 'होम',
     transactions: 'लेन-देन',
     planning: 'बजट',
@@ -77,7 +77,7 @@ export const MOBILE_TRANSLATIONS: Record<LangCode, Record<string, string>> = {
     privacyPolicy: 'गोपनीयता नीति',
   },
   te: {
-    appName: 'ERM – ప్రతి రూపాయి ముఖ్యం',
+    appName: 'My Money Notes – ప్రతి రూపాయి ముఖ్యం',
     dashboard: 'హోమ్',
     transactions: 'లావాదేవీలు',
     planning: 'బడ్జెట్',
@@ -99,7 +99,7 @@ export const MOBILE_TRANSLATIONS: Record<LangCode, Record<string, string>> = {
     privacyPolicy: 'గోప్యతా విధానం',
   },
   kn: {
-    appName: 'ERM – ಪ್ರತಿ ರೂಪಾಯಿಯೂ ಮುಖ್ಯ',
+    appName: 'My Money Notes – ಪ್ರತಿ ರೂಪಾಯಿಯೂ ಮುಖ್ಯ',
     dashboard: 'ಮುಖಪುಟ',
     transactions: 'ವಹಿವಾಟು',
     planning: 'ಬಜೆಟ್',
@@ -121,7 +121,7 @@ export const MOBILE_TRANSLATIONS: Record<LangCode, Record<string, string>> = {
     privacyPolicy: 'ಗೌಪ್ಯತಾ ನೀತಿ',
   },
   ml: {
-    appName: 'ERM – ഓരോ രൂപയും പ്രധാനമാണ്',
+    appName: 'My Money Notes – ഓരോ രൂപയും പ്രധാനമാണ്',
     dashboard: 'ഹോം',
     transactions: 'ഇടപാട്',
     planning: 'ബജറ്റ്',

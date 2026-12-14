@@ -21,7 +21,7 @@ export const AssistantMobileTab: React.FC<Props> = ({ colors }) => {
   const [messages, setMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string }>>([
     {
       role: 'assistant',
-      text: 'Ask any question about your ERM income, expenses, budgets, savings goals, or upcoming payments. Answers use only your verified account records.',
+      text: 'Ask any question about your My Money Notes income, expenses, budgets, savings goals, or upcoming payments. Answers use only your verified account records.',
     },
   ]);
 

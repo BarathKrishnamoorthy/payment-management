@@ -163,11 +163,11 @@ export const Navbar = ({
           >
             <img
               src="/logo-icon.png"
-              alt="Every Rupee Matters Logo"
+              alt="My Money Notes Logo"
               className="w-7 h-7 sm:w-8 sm:h-8 xl:w-9 xl:h-9 object-contain shrink-0"
             />
             <span className="font-extrabold text-[11px] sm:text-xs xl:text-[13px] tracking-wide xl:tracking-wider text-[#63278D] font-sans uppercase select-none truncate">
-              EVERY RUPEE MATTERS
+              MY MONEY NOTES
             </span>
           </button>
 

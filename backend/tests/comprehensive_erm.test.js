@@ -219,6 +219,17 @@ async function runTests() {
   const dashAfterTransfer = await request('GET', '/api/dashboard/summary?timeframe=monthly', null, userA.token);
   assert(dashAfterTransfer.body.summary.totalIncome === 0 && dashAfterTransfer.body.summary.totalExpenses === 0, 'Self-transfers do NOT inflate income or expenses');
 
+  // Simultaneous concurrent transfers competing for remaining ₹700.25 in Cash Wallet (acc2)
+  const [race1, race2] = await Promise.all([
+    request('POST', '/api/accounts/transfer', { fromAccountId: acc2Id, toAccountId: acc1Id, amount: 500, notes: 'Race 1' }, userA.token),
+    request('POST', '/api/accounts/transfer', { fromAccountId: acc2Id, toAccountId: acc1Id, amount: 500, notes: 'Race 2' }, userA.token),
+  ]);
+  const raceSuccesses = [race1, race2].filter((r) => r.status === 200).length;
+  const raceRejects = [race1, race2].filter((r) => r.status === 400).length;
+  assert(raceSuccesses === 1 && raceRejects === 1, 'Atomic balance guard blocks simultaneous double-spend transfer (1 succeeded, 1 rejected)');
+  // Transfer ₹500 back so remaining assertions match expected balances
+  await request('POST', '/api/accounts/transfer', { fromAccountId: acc1Id, toAccountId: acc2Id, amount: 500, notes: 'Restore' }, userA.token);
+
   // Account archive guard on non-zero balance
   const delNonZero = await request('DELETE', `/api/accounts/${acc2Id}`, null, userA.token);
   assert(delNonZero.status === 400, 'Archiving non-zero balance account REJECTED (400)');

@@ -14,6 +14,8 @@ const {
 const { evaluateBudgetSmsAlerts } = require('../services/notificationService');
 const { toPaise, fromPaise, subtractAmounts, addAmounts } = require('../utils/money');
 const { escapeRegex } = require('../utils/security');
+const { atomicAdjustAccountBalance } = require('../utils/dbTransaction');
+const { appCache } = require('../utils/cache');
 const XLSX = require('xlsx');
 const fs = require('fs');
 const path = require('path');
@@ -63,18 +65,14 @@ const adjustAccountBalance = async ({ accountId, userId, type, amount, deltaSign
   if (!accountId || !mongoose.isValidObjectId(accountId)) return null;
   if (!['credit', 'debit'].includes(type)) return null;
 
-  const account = await Account.findOne({ _id: accountId, user: userId, status: 'active' });
-  if (!account) return null;
-
-  const currentPaise = toPaise(account.currentBalance || 0);
   const txnPaise = toPaise(amount);
   const effectSign = type === 'credit' ? 1 : -1;
-  const nextPaise = currentPaise + deltaSign * effectSign * txnPaise;
-
-  account.currentBalance = fromPaise(nextPaise);
-  account.currentBalancePaise = nextPaise;
-  await account.save();
-  return account;
+  return atomicAdjustAccountBalance({
+    accountId,
+    userId,
+    deltaPaise: deltaSign * effectSign * txnPaise,
+    requireSufficientBalance: false,
+  });
 };
 
 // CREATE Transaction (Personal / Own record only)
@@ -221,6 +219,8 @@ const createTransaction = async (req, res) => {
         await checkBudgetExceededNotification(req.user._id, familyId, resolvedCategory, txDate);
       }
 
+      appCache.invalidateUser(req.user._id);
+
       return res.status(201).json({
         success: true,
         message: `${type === 'credit' ? 'Income (Credit)' : 'Expense (Debit)'} recorded successfully!`,
@@ -353,6 +353,8 @@ const syncOfflineTransactions = async (req, res) => {
         txDate: new Date(`${ymd}T12:00:00Z`),
       });
     }
+
+    appCache.invalidateUser(req.user._id);
 
     return res.status(200).json({
       success: true,
@@ -567,8 +569,8 @@ const getTransactions = async (req, res) => {
     const sort = { [safeSortBy]: sortOrder === 'asc' ? 1 : -1, createdAt: -1 };
 
     const [rawTransactions, total, summaryAggregation] = await Promise.all([
-      Transaction.find(finalQuery).sort(sort).skip(skip).limit(safeLimit),
-      Transaction.countDocuments(finalQuery),
+      Transaction.find(finalQuery).sort(sort).skip(skip).limit(safeLimit).lean().maxTimeMS(5000),
+      Transaction.countDocuments(finalQuery).maxTimeMS(5000),
       Transaction.aggregate([
         { $match: finalQuery },
         {
@@ -579,7 +581,7 @@ const getTransactions = async (req, res) => {
             count: { $sum: 1 },
           },
         },
-      ]),
+      ]).option({ maxTimeMS: 5000 }),
     ]);
 
     let totalCredit = 0;
@@ -591,7 +593,7 @@ const getTransactions = async (req, res) => {
     });
 
     const transactions = rawTransactions.map((tx) => {
-      const obj = tx.toObject();
+      const obj = typeof tx.toObject === 'function' ? tx.toObject() : tx;
       const isOwner = String(tx.user) === String(req.user._id);
       const mem = isFamilyScope ? memberByUserId.get(String(tx.user)) : null;
       return {
@@ -775,6 +777,8 @@ const updateTransaction = async (req, res) => {
       }
     }
 
+    appCache.invalidateUser(req.user._id);
+
     res.status(200).json({
       success: true,
       message: 'Transaction updated successfully.',
@@ -847,6 +851,8 @@ const deleteTransaction = async (req, res) => {
         txDate: deletedDate,
       });
     }
+
+    appCache.invalidateUser(req.user._id);
 
     res.status(200).json({
       success: true,
@@ -928,6 +934,8 @@ const importBankStatement = async (req, res) => {
       }
     }
 
+    appCache.invalidateUser(req.user._id);
+
     res.status(201).json({
       success: true,
       message: `Imported ${inserted.length} transactions (${skippedDuplicates} duplicate rows skipped).`,
@@ -985,11 +993,16 @@ const exportTransactions = async (req, res) => {
       clauses.push({ date: dCond });
     }
 
-    const transactions = await Transaction.find(clauses.length === 1 ? clauses[0] : { $and: clauses }).sort({ date: -1 });
+    const transactions = await Transaction.find(clauses.length === 1 ? clauses[0] : { $and: clauses })
+      .sort({ date: -1 })
+      .limit(10000)
+      .lean()
+      .maxTimeMS(8000);
     const enriched = transactions.map((tx) => {
       const mem = memberByUserId.get(String(tx.user));
+      const plain = typeof tx.toObject === 'function' ? tx.toObject() : tx;
       return {
-        ...tx.toObject(),
+        ...plain,
         memberName: mem ? mem.fullName : String(tx.user) === String(req.user._id) ? req.user.name : 'Member',
       };
     });

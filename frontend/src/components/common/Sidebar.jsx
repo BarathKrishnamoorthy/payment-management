@@ -134,10 +134,10 @@ export const Sidebar = ({
                   </div>
                   <div>
                     <h2 className="text-sm font-extrabold text-slate-900 leading-tight">
-                      ERM Finance
+                      My Money Notes
                     </h2>
                     <p className="text-[10px] text-brand-600 font-semibold">
-                      Every Rupee Matters
+                      Smart Finance Ledger
                     </p>
                   </div>
                 </div>
@@ -157,7 +157,7 @@ export const Sidebar = ({
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-xs font-bold text-slate-900 truncate">{displayName}</p>
-                  <p className="text-[10px] text-slate-500 truncate">{displayPhone || 'ERM Member'}</p>
+                  <p className="text-[10px] text-slate-500 truncate">{displayPhone || 'My Money Notes Member'}</p>
                 </div>
               </div>
 

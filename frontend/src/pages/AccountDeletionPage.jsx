@@ -41,7 +41,7 @@ export const AccountDeletionPage = () => {
             </div>
             <div>
               <h1 className="text-xl font-extrabold text-slate-900">Account & Data Deletion</h1>
-              <p className="text-xs text-slate-500">ERM – Every Rupee Matters</p>
+              <p className="text-xs text-slate-500">My Money Notes</p>
             </div>
           </div>
           <Link
@@ -57,7 +57,7 @@ export const AccountDeletionPage = () => {
           <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-2">
             <div className="flex items-center gap-2 font-bold text-sm">
               <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-              Your ERM account and personal financial records have been deleted.
+              Your My Money Notes account and personal financial records have been deleted.
             </div>
             <button
               onClick={() => navigate('/login')}

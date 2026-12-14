@@ -13,7 +13,7 @@ export const PrivacyPolicyPage = () => {
             </div>
             <div>
               <h1 className="text-xl font-extrabold text-slate-900">Privacy Policy</h1>
-              <p className="text-xs text-slate-500">ERM – Every Rupee Matters &bull; Effective December 2026</p>
+              <p className="text-xs text-slate-500">My Money Notes &bull; Effective December 2026</p>
             </div>
           </div>
           <Link
@@ -28,7 +28,7 @@ export const PrivacyPolicyPage = () => {
         <section className="space-y-2 text-sm text-slate-700 leading-relaxed">
           <h2 className="text-base font-bold text-slate-900">1. Information We Collect</h2>
           <p>
-            ERM – Every Rupee Matters collects only the data necessary to operate personal and family financial management features:
+            My Money Notes collects only the data necessary to operate personal and family financial management features:
             your mobile number (for OTP authentication), profile name, optional bank/account labels, transactions, recurring bills,
             budgets, savings goals, optional receipt files uploaded by you, and device push notification tokens when permitted.
           </p>

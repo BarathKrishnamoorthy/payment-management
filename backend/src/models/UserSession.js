@@ -43,7 +43,6 @@ const userSessionSchema = new mongoose.Schema(
     expiresAt: {
       type: Date,
       required: true,
-      index: true,
     },
     revokedAt: {
       type: Date,
@@ -56,5 +55,6 @@ const userSessionSchema = new mongoose.Schema(
 );
 
 userSessionSchema.index({ user: 1, isActive: 1, lastUsedAt: -1 });
+userSessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 module.exports = mongoose.model('UserSession', userSessionSchema);

@@ -8,6 +8,7 @@ const fallbackStore = require('../utils/fallbackStore');
 const { resolveFamilyContext } = require('../utils/familyAuth');
 const { getDatePartsInTimezone, getBudgetPeriodWindow } = require('../services/notificationService');
 const { toPaise, fromPaise, addAmounts, subtractAmounts, pctOf } = require('../utils/money');
+const { appCache } = require('../utils/cache');
 
 const getDashboardSummary = async (req, res) => {
   try {
@@ -25,6 +26,8 @@ const getDashboardSummary = async (req, res) => {
       });
     }
 
+    const cacheKey = `dash:${String(rawUserId)}:${timeframe}`;
+    const { data: payload } = await appCache.getOrCompute(cacheKey, 10000, async () => {
     // 1. Total Income, Total Expenses, Balance (minor-unit paise precision)
     const summaryAgg = await Transaction.aggregate([
       { $match: { user: userId, type: { $in: ['credit', 'debit'] } } },
@@ -330,7 +333,7 @@ const getDashboardSummary = async (req, res) => {
     };
 
     // 7. Personal Savings Goals Summary
-    const activeGoals = await SavingsGoal.find({ user: userId, status: { $ne: 'archived' } });
+    const activeGoals = await SavingsGoal.find({ user: userId, status: { $ne: 'archived' } }).lean().maxTimeMS(5000);
     let totalGoalSaved = 0;
     let totalGoalTarget = 0;
     activeGoals.forEach((g) => {
@@ -348,7 +351,9 @@ const getDashboardSummary = async (req, res) => {
     // 8. Recent Transactions (last 6)
     const recentTransactions = await Transaction.find({ user: userId, type: { $in: ['credit', 'debit'] } })
       .sort({ date: -1, createdAt: -1 })
-      .limit(6);
+      .limit(6)
+      .lean()
+      .maxTimeMS(5000);
 
     // 9. Unread notifications count
     const unreadNotifications = await Notification.countDocuments({ user: userId, isRead: false });
@@ -356,7 +361,7 @@ const getDashboardSummary = async (req, res) => {
     // 10. Family Role Context
     const famCtx = await resolveFamilyContext(req.user);
 
-    res.status(200).json({
+    return {
       success: true,
       timeframe,
       summary: {
@@ -397,7 +402,10 @@ const getDashboardSummary = async (req, res) => {
             isHeadOfFamily: famCtx.isHead,
           }
         : { hasFamily: false, isHeadOfFamily: false },
+    };
     });
+
+    res.status(200).json(payload);
   } catch (err) {
     console.error('[Dashboard] Summary error:', err);
     const userId = req.user ? req.user._id : 'demo-user-id';

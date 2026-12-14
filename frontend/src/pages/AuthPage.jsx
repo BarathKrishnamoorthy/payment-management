@@ -234,10 +234,10 @@ export const AuthPage = ({ onAuthSuccess }) => {
             />
           </div>
           <h1 className="text-3xl font-extrabold text-white tracking-tight">
-            Payment Management
+            My Money Notes
           </h1>
           <p className="mt-1 text-sm text-brand-200 font-bold tracking-wide">
-            Every Rupee Matters
+            Smart Personal & Family Finance
           </p>
           <p className="mt-0.5 text-xs text-brand-300">
             Secure, intelligent income, expenses & recurring loan tracking

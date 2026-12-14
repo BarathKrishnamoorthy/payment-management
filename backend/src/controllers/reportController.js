@@ -12,6 +12,7 @@ const {
 } = require('../utils/familyAuth');
 const { getBudgetPeriodWindow } = require('../services/notificationService');
 const { toPaise, fromPaise, addAmounts, subtractAmounts, pctOf } = require('../utils/money');
+const { appCache } = require('../utils/cache');
 
 const isOverallCategory = (cat) => ['overall', 'all', 'all categories'].includes(String(cat || '').trim().toLowerCase());
 
@@ -81,8 +82,10 @@ const getReportAnalytics = async (req, res) => {
       clauses.push({ category });
     }
 
+    const repCacheKey = `rep:${String(rawUserId)}:${timeframe}:${scope}:${familyId || ''}:${memberId || ''}:${category || ''}:${startDate || ''}:${endDate || ''}`;
+    const { data: repPayload } = await appCache.getOrCompute(repCacheKey, 10000, async () => {
     const txQuery = clauses.length === 1 ? clauses[0] : { $and: clauses };
-    const matchedTxs = await Transaction.find(txQuery).sort({ date: -1 });
+    const matchedTxs = await Transaction.find(txQuery).sort({ date: -1 }).lean().maxTimeMS(6000);
 
     let totalIncome = 0;
     let totalExpense = 0;
@@ -311,7 +314,7 @@ const getReportAnalytics = async (req, res) => {
     const goalFilter = activeUserIdsForScope.length > 0
       ? { user: { $in: activeUserIdsForScope }, status: { $ne: 'archived' } }
       : { user: userId, status: { $ne: 'archived' } };
-    const goalDocs = await SavingsGoal.find(goalFilter).sort({ createdAt: -1 });
+    const goalDocs = await SavingsGoal.find(goalFilter).sort({ createdAt: -1 }).lean().maxTimeMS(5000);
     let totalGoalTarget = 0;
     let totalGoalSaved = 0;
     const goalItems = goalDocs.map((g) => {
@@ -334,7 +337,7 @@ const getReportAnalytics = async (req, res) => {
     const trendData = Object.values(monthlyMap).sort((a, b) => a._id.localeCompare(b._id));
     const yearlyReport = Object.values(yearlyMap).sort((a, b) => a.year.localeCompare(b.year));
 
-    res.status(200).json({
+    return {
       success: true,
       scope: isFamilyScope ? 'family' : 'personal',
       summary: {
@@ -370,7 +373,10 @@ const getReportAnalytics = async (req, res) => {
       monthlyReport: trendData,
       yearlyReport,
       recurringCommitments,
+    };
     });
+
+    res.status(200).json(repPayload);
   } catch (err) {
     console.error('[Reports] Analytics error:', err);
     res.status(500).json({ success: false, message: 'Failed to generate report analytics.' });

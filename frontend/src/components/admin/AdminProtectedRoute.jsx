@@ -11,13 +11,13 @@ export const AdminProtectedRoute = ({ children }) => {
     return (
       <div className="min-h-screen bg-brand-900 flex flex-col items-center justify-center text-white font-sans">
         <div className="w-16 h-16 rounded-3xl bg-white p-2.5 flex items-center justify-center mb-4 shadow-purple-lg border border-white/20 animate-pulse">
-          <img src="/logo-icon.png" alt="ERM Emblem" className="w-full h-full object-contain" />
+          <img src="/logo-icon.png" alt="My Money Notes Emblem" className="w-full h-full object-contain" />
         </div>
         <p className="text-sm font-bold tracking-wider text-brand-200">
-          Loading ERM Admin Portal...
+          Loading My Money Notes Admin...
         </p>
         <p className="text-xs text-brand-400 mt-1 font-medium">
-          Every Rupee Matters • Central Control
+          My Money Notes • Central Control
         </p>
       </div>
     );

@@ -126,7 +126,10 @@ const transactionSchema = new mongoose.Schema(
 );
 
 transactionSchema.index({ user: 1, date: -1 });
-transactionSchema.index({ user: 1, type: 1 });
+transactionSchema.index({ user: 1, type: 1, date: -1 });
+transactionSchema.index({ user: 1, category: 1, date: -1 });
+transactionSchema.index({ user: 1, accountId: 1, date: -1 });
+transactionSchema.index({ user: 1, createdAt: -1 });
 transactionSchema.index({ workspaceId: 1, date: -1 });
 transactionSchema.index({ familyId: 1, date: -1 });
 transactionSchema.index({ familyId: 1, user: 1, date: -1 });

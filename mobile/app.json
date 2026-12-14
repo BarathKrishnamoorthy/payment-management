@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "ERM – Every Rupee Matters",
-    "slug": "erm-payment-management",
+    "name": "My Money Notes",
+    "slug": "my-money-notes",
     "scheme": "erm",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -20,7 +20,7 @@
         "UIBackgroundModes": [
           "remote-notification"
         ],
-        "NSCameraUsageDescription": "ERM requires camera access to attach receipts and invoices."
+        "NSCameraUsageDescription": "My Money Notes requires camera access to attach receipts and invoices."
       }
     },
     "android": {

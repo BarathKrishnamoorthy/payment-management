@@ -15,6 +15,8 @@ const {
   getDatePartsInTimezone,
 } = require('../services/notificationService');
 const { toPaise, fromPaise } = require('../utils/money');
+const { atomicAdjustAccountBalance } = require('../utils/dbTransaction');
+const { appCache } = require('../utils/cache');
 
 const isDbReady = () => mongoose.connection.readyState === 1;
 
@@ -163,6 +165,8 @@ const createRecurringPayment = async (req, res) => {
         autoCreateDebit: autoCreateDebit !== undefined ? Boolean(autoCreateDebit) : true,
         status: 'Active',
       });
+
+      appCache.invalidateUser(req.user._id);
 
       return res.status(201).json({
         success: true,
@@ -633,13 +637,12 @@ const markAsPaid = async (req, res) => {
           });
 
           if (accountId) {
-            const acc = await Account.findOne({ _id: accountId, user: req.user._id, status: 'active' });
-            if (acc) {
-              const nextPaise = toPaise(acc.currentBalance || 0) - toPaise(paidAmount);
-              acc.currentBalance = fromPaise(nextPaise);
-              acc.currentBalancePaise = nextPaise;
-              await acc.save();
-            }
+            await atomicAdjustAccountBalance({
+              accountId,
+              userId: req.user._id,
+              deltaPaise: -toPaise(paidAmount),
+              requireSufficientBalance: false,
+            });
           }
         } else {
           createdTxn = existingDup;
@@ -678,6 +681,8 @@ const markAsPaid = async (req, res) => {
           txDate: createdTxn.date || paidDate,
         });
       }
+
+      appCache.invalidateUser(req.user._id);
 
       return res.status(200).json({
         success: true,

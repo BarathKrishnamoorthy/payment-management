@@ -9,7 +9,7 @@ export const SUPPORTED_LANGUAGES = [
 
 export const TRANSLATIONS = {
   en: {
-    appName: 'ERM – Every Rupee Matters',
+    appName: 'My Money Notes',
     nav: {
       dashboard: 'Dashboard',
       transactions: 'Income & Expenses',
@@ -80,7 +80,7 @@ export const TRANSLATIONS = {
     },
   },
   ta: {
-    appName: 'ERM – ஒவ்வொரு ரூபாயும் முக்கியம்',
+    appName: 'My Money Notes – ஒவ்வொரு ரூபாயும் முக்கியம்',
     nav: {
       dashboard: 'முகப்பு',
       transactions: 'வரவு & செலவு',
@@ -151,7 +151,7 @@ export const TRANSLATIONS = {
     },
   },
   hi: {
-    appName: 'ERM – हर रुपया मायने रखता है',
+    appName: 'My Money Notes – हर रुपया मायने रखता है',
     nav: {
       dashboard: 'डैशबोर्ड',
       transactions: 'आय और व्यय',
@@ -222,7 +222,7 @@ export const TRANSLATIONS = {
     },
   },
   te: {
-    appName: 'ERM – ప్రతి రూపాయి ముఖ్యమే',
+    appName: 'My Money Notes – ప్రతి రూపాయి ముఖ్యమే',
     nav: {
       dashboard: 'డ్యాష్‌బోర్డ్',
       transactions: 'ఆదాయం & ఖర్చులు',
@@ -293,7 +293,7 @@ export const TRANSLATIONS = {
     },
   },
   kn: {
-    appName: 'ERM – ಪ್ರತಿ ರೂಪಾಯಿಯೂ ಮುಖ್ಯ',
+    appName: 'My Money Notes – ಪ್ರತಿ ರೂಪಾಯಿಯೂ ಮುಖ್ಯ',
     nav: {
       dashboard: 'ಡ್ಯಾಶ್‌ಬೋರ್ಡ್',
       transactions: 'ಆದಾಯ ಮತ್ತು ವೆಚ್ಚ',
@@ -364,7 +364,7 @@ export const TRANSLATIONS = {
     },
   },
   ml: {
-    appName: 'ERM – ഓരോ രൂപയും വിലപ്പെട്ടതാണ്',
+    appName: 'My Money Notes – ഓരോ രൂപയും വിലപ്പെട്ടതാണ്',
     nav: {
       dashboard: 'ഡാഷ്ബോർഡ്',
       transactions: 'വരവും ചെലവും',

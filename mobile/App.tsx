@@ -885,7 +885,7 @@ export default function App() {
         <SafeAreaContainer style={[styles.authContainer, { justifyContent: 'center', alignItems: 'center' }]}>
           <ActivityIndicator size="large" color="#FFFFFF" />
           <Text style={{ color: '#EDE9FE', fontSize: 13, fontWeight: '700', marginTop: 12 }}>
-            Loading ERM – Every Rupee Matters...
+            Loading My Money Notes...
           </Text>
         </SafeAreaContainer>
       </SafeAreaProvider>
@@ -1089,7 +1089,7 @@ export default function App() {
         onClose={() => setGuidanceVisible(false)}
         moduleTitle={`How to Use ${activeTab.toUpperCase()}`}
         features={[
-          { title: 'Overview', desc: 'Centralized financial management adhering to the RB Payment standard.' },
+          { title: 'Overview', desc: 'Centralized financial management adhering to My Money Notes standards.' },
           { title: 'Smart Automation', desc: 'Auto-advancing due dates and seamless credit/debit tracking.' },
         ]}
         instructions={[
@@ -1112,7 +1112,7 @@ export default function App() {
             resizeMode="contain"
           />
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.headerAppTitle} numberOfLines={1}>ERM</Text>
+            <Text style={styles.headerAppTitle} numberOfLines={1}>My Money Notes</Text>
             <Text style={styles.headerUserGreeting} numberOfLines={1} ellipsizeMode="tail">
               Hi, {user.name ? user.name.split(' ')[0] : 'Customer'}
             </Text>

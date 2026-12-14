@@ -414,7 +414,7 @@ const checkAndSendRecurringNotifications = async (userId = null, options = {}) =
         });
         if (created) createdCount++;
 
-        const smsMsg = `Payment Reminder: Your ${payment.title} payment of Rs. ${formattedAmt} is due today. Please complete your payment on time. - ERM`;
+        const smsMsg = `Payment Reminder: Your ${payment.title} payment of Rs. ${formattedAmt} is due today. Please complete your payment on time. - My Money Notes`;
         const smsRes = await dispatchIdempotentSms({
           user: paymentUser,
           familyId: payment.familyId || null,
@@ -446,7 +446,7 @@ const checkAndSendRecurringNotifications = async (userId = null, options = {}) =
         if (created) createdCount++;
 
         if (diffDays === 3) {
-          const smsMsg = `Reminder: Your ${payment.title} payment of Rs. ${formattedAmt} is due on ${formattedDue}. Please ensure sufficient balance to make the payment. - ERM`;
+          const smsMsg = `Reminder: Your ${payment.title} payment of Rs. ${formattedAmt} is due on ${formattedDue}. Please ensure sufficient balance to make the payment. - My Money Notes`;
           const smsRes = await dispatchIdempotentSms({
             user: paymentUser,
             familyId: payment.familyId || null,
@@ -658,7 +658,7 @@ const evaluateBudgetSmsAlerts = async ({
           });
         }
 
-        const smsMsg = `Budget Alert: You have reached 100% of your ${label} budget of Rs. ${limitStr}. Please monitor your remaining expenses. - ERM`;
+        const smsMsg = `Budget Alert: You have reached 100% of your ${label} budget of Rs. ${limitStr}. Please monitor your remaining expenses. - My Money Notes`;
         const smsRes = await dispatchIdempotentSms({
           user: ownerUser,
           familyId: familyId || budget.familyId || null,
@@ -687,7 +687,7 @@ const evaluateBudgetSmsAlerts = async ({
           },
         });
 
-        const smsMsg = `Budget Alert: Your ${label} budget of Rs. ${limitStr} has been exceeded. Current spending is Rs. ${spentStr}. Please review your expenses. - ERM`;
+        const smsMsg = `Budget Alert: Your ${label} budget of Rs. ${limitStr} has been exceeded. Current spending is Rs. ${spentStr}. Please review your expenses. - My Money Notes`;
         const smsRes = await dispatchIdempotentSms({
           user: ownerUser,
           familyId: familyId || budget.familyId || null,

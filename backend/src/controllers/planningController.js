@@ -17,6 +17,8 @@ const {
   createInAppNotificationSafe,
 } = require('../services/notificationService');
 const { toPaise, fromPaise, pctOf, subtractAmounts, addAmounts } = require('../utils/money');
+const { withDbTransaction, atomicAdjustAccountBalance } = require('../utils/dbTransaction');
+const { appCache } = require('../utils/cache');
 
 const VALID_BUDGET_PERIODS = ['daily', 'weekly', 'monthly', 'yearly'];
 const isOverallCategory = (cat) => ['overall', 'all', 'all categories'].includes(String(cat || '').trim().toLowerCase());
@@ -420,6 +422,8 @@ const createBudget = async (req, res) => {
       txDate: dateKey ? new Date(`${dateKey}T12:00:00Z`) : new Date(targetYear, targetMonth - 1, now.getDate()),
     });
 
+    appCache.invalidateUser(userId);
+
     res.status(201).json({
       success: true,
       budget: { ...budget.toObject(), isOwner: true, isReadOnly: false },
@@ -472,6 +476,8 @@ const updateBudget = async (req, res) => {
       txDate: new Date(),
     });
 
+    appCache.invalidateUser(userId);
+
     res.status(200).json({
       success: true,
       message: 'Budget updated successfully.',
@@ -510,6 +516,7 @@ const deleteBudget = async (req, res) => {
     }
 
     await Budget.deleteOne({ _id: budget._id });
+    appCache.invalidateUser(userId);
     res.status(200).json({ success: true, message: 'Budget removed.' });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Error removing budget.' });
@@ -660,43 +667,67 @@ const addGoalContribution = async (req, res) => {
       return res.status(200).json({ success: true, savingsGoal: updated, isDbConnected: false });
     }
 
-    const goal = await SavingsGoal.findOne({ _id: id, user: userId, status: { $ne: 'archived' } });
-    if (!goal) return res.status(404).json({ success: false, message: 'Savings goal not found.' });
-
-    let validAccountId = null;
-    if (accountId && mongoose.isValidObjectId(accountId)) {
-      const acc = await Account.findOne({ _id: accountId, user: userId, status: 'active' });
-      if (!acc) {
-        return res.status(404).json({ success: false, message: 'Source account not found.' });
+    const { goal, isNowCompleted, prevCompleted } = await withDbTransaction(async (session) => {
+      const existingGoal = await SavingsGoal.findOne({ _id: id, user: userId, status: { $ne: 'archived' } }).session(session);
+      if (!existingGoal) {
+        const nf = new Error('Savings goal not found.');
+        nf.statusCode = 404;
+        throw nf;
       }
-      const nextBalPaise = toPaise(acc.currentBalance || 0) - toPaise(contributionAmount);
-      if (nextBalPaise < 0) {
-        return res.status(400).json({
-          success: false,
-          message: `Insufficient balance in ${acc.accountName} for this goal deposit.`,
+
+      let validAccountId = null;
+      if (accountId && mongoose.isValidObjectId(accountId)) {
+        const acc = await Account.findOne({ _id: accountId, user: userId, status: 'active' }).session(session);
+        if (!acc) {
+          const accNf = new Error('Source account not found.');
+          accNf.statusCode = 404;
+          throw accNf;
+        }
+        const updatedAcc = await atomicAdjustAccountBalance({
+          accountId,
+          userId,
+          deltaPaise: -toPaise(contributionAmount),
+          requireSufficientBalance: true,
+          session,
         });
+        if (!updatedAcc) {
+          const balErr = new Error(`Insufficient balance in ${acc.accountName} for this goal deposit.`);
+          balErr.statusCode = 400;
+          throw balErr;
+        }
+        validAccountId = acc._id;
       }
-      acc.currentBalance = fromPaise(nextBalPaise);
-      acc.currentBalancePaise = nextBalPaise;
-      await acc.save();
-      validAccountId = acc._id;
-    }
 
-    const prevCompleted = goal.status === 'completed';
-    goal.currentAmount = addAmounts(goal.currentAmount || 0, contributionAmount);
-    goal.contributions.push({
-      amount: contributionAmount,
-      date: new Date(),
-      notes: notes || 'Contribution deposit',
-      accountId: validAccountId,
+      const wasCompleted = existingGoal.status === 'completed';
+      const nextGoalPaise = toPaise(existingGoal.currentAmount || 0) + toPaise(contributionAmount);
+      const reachedTarget = nextGoalPaise >= toPaise(existingGoal.targetAmount);
+
+      const updatedGoal = await SavingsGoal.findOneAndUpdate(
+        { _id: id, user: userId, status: { $ne: 'archived' } },
+        {
+          $inc: { currentAmount: contributionAmount },
+          $push: {
+            contributions: {
+              amount: contributionAmount,
+              date: new Date(),
+              notes: notes || 'Contribution deposit',
+              accountId: validAccountId,
+            },
+          },
+          ...(reachedTarget ? { $set: { status: 'completed' } } : {}),
+        },
+        { new: true, session }
+      );
+
+      if (updatedGoal) {
+        updatedGoal.currentAmount = fromPaise(toPaise(updatedGoal.currentAmount));
+        await updatedGoal.save({ session });
+      }
+
+      return { goal: updatedGoal, isNowCompleted: reachedTarget, prevCompleted: wasCompleted };
     });
 
-    const isNowCompleted = toPaise(goal.currentAmount) >= toPaise(goal.targetAmount);
-    if (isNowCompleted) {
-      goal.status = 'completed';
-    }
-
-    await goal.save();
+    appCache.invalidateUser(userId);
 
     if (isNowCompleted && !prevCompleted) {
       const ownerUser = await User.findById(userId).select('pushToken notificationPreferences');
@@ -726,6 +757,9 @@ const addGoalContribution = async (req, res) => {
       isDbConnected: true,
     });
   } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     console.error('[Planning] addGoalContribution error:', err);
     res.status(500).json({ success: false, message: 'Error recording contribution.' });
   }
@@ -742,6 +776,7 @@ const deleteSavingsGoal = async (req, res) => {
     }
 
     await SavingsGoal.findOneAndUpdate({ _id: id, user: userId }, { status: 'archived' });
+    appCache.invalidateUser(userId);
     res.status(200).json({ success: true, message: 'Savings goal archived.' });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Error archiving goal.' });

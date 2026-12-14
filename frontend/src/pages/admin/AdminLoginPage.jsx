@@ -140,7 +140,7 @@ export const AdminLoginPage = () => {
           <div className="w-20 h-20 mx-auto rounded-3xl bg-white p-2 flex items-center justify-center mb-4 shadow-purple-lg border border-white/40">
             <img
               src="/logo-icon.png"
-              alt="ERM Emblem"
+              alt="My Money Notes Emblem"
               className="w-full h-full object-contain"
             />
           </div>
@@ -149,10 +149,10 @@ export const AdminLoginPage = () => {
             <span>Authorized Personnel Only</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-            ERM Admin Portal
+            My Money Notes Admin
           </h1>
           <p className="mt-1 text-xs text-brand-200 font-semibold tracking-wide">
-            Every Rupee Matters • Centralized Dashboard
+            My Money Notes • Centralized Dashboard
           </p>
         </div>
 
