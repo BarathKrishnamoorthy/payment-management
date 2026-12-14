@@ -137,7 +137,7 @@ export const AdminLoginPage = () => {
       <div className="sm:mx-auto sm:w-full sm:max-w-md relative z-10 px-4">
         {/* Logo Emblem & Heading */}
         <div className="text-center mb-8">
-          <div className="w-20 h-20 mx-auto rounded-3xl bg-white p-2 flex items-center justify-center mb-4 shadow-purple-lg border border-white/40">
+          <div className="w-24 h-24 sm:w-28 sm:h-28 mx-auto rounded-3xl bg-white p-2 flex items-center justify-center mb-4 shadow-purple-lg border border-white/40">
             <img
               src="/logo-icon.png"
               alt="My Money Notes Emblem"

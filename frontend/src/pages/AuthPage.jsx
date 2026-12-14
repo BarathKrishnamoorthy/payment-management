@@ -227,11 +227,11 @@ export const AuthPage = ({ onAuthSuccess }) => {
       <div className="sm:mx-auto sm:w-full sm:max-w-md relative z-10 px-4">
         {/* Brand Header */}
         <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center w-20 h-20 rounded-3xl bg-white shadow-purple-glow mb-3 p-1 overflow-hidden">
+          <div className="inline-flex items-center justify-center w-24 h-24 sm:w-28 sm:h-28 rounded-3xl bg-white shadow-purple-glow mb-3 p-2 overflow-hidden">
             <img
               src="/logo-icon.png"
-              alt="Logo"
-              className="w-full h-full object-contain rounded-2xl"
+              alt="My Money Notes Logo"
+              className="w-full h-full object-contain"
             />
           </div>
           <h1 className="text-3xl font-extrabold text-white tracking-tight">

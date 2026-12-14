@@ -158,15 +158,15 @@ export const Navbar = ({
 
           <button
             type="button"
-            className="flex items-center gap-2 cursor-pointer min-w-0 shrink text-left"
+            className="flex items-center gap-2.5 cursor-pointer min-w-0 shrink text-left"
             onClick={() => navigate('/dashboard')}
           >
             <img
               src="/logo-icon.png"
               alt="My Money Notes Logo"
-              className="w-7 h-7 sm:w-8 sm:h-8 xl:w-9 xl:h-9 object-contain shrink-0"
+              className="w-10 h-10 sm:w-11 sm:h-11 xl:w-12 xl:h-12 object-contain shrink-0"
             />
-            <span className="font-extrabold text-[11px] sm:text-xs xl:text-[13px] tracking-wide xl:tracking-wider text-[#63278D] font-sans uppercase select-none truncate">
+            <span className="font-extrabold text-xs sm:text-sm xl:text-[15px] tracking-wide xl:tracking-wider text-[#63278D] font-sans uppercase select-none truncate">
               MY MONEY NOTES
             </span>
           </button>

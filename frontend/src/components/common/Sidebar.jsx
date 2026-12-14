@@ -124,12 +124,12 @@ export const Sidebar = ({
           <div className="fixed inset-y-0 left-0 max-w-[280px] w-full bg-white shadow-2xl flex flex-col justify-between z-10 animate-slideRight overflow-y-auto">
             <div>
               <div className="p-4 border-b border-purple-100/70 flex items-center justify-between bg-brand-50">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-brand-700 flex items-center justify-center p-0.5 text-white shadow-purple-sm overflow-hidden">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-white border border-brand-200 flex items-center justify-center p-1 shadow-purple-sm overflow-hidden shrink-0">
                     <img
                       src="/logo-icon.png"
-                      alt="Logo"
-                      className="w-full h-full object-contain rounded-lg"
+                      alt="My Money Notes Logo"
+                      className="w-full h-full object-contain"
                     />
                   </div>
                   <div>

@@ -905,7 +905,7 @@ export default function App() {
           <View style={styles.authLogoBox}>
             <Image
               source={require('./assets/logo.png')}
-              style={{ width: 62, height: 62, borderRadius: 18 }}
+              style={{ width: 84, height: 84, borderRadius: 20 }}
               resizeMode="contain"
             />
           </View>
@@ -1105,10 +1105,10 @@ export default function App() {
 
       {/* Top Header Bar (Responsive, prevents overflow on narrow screens) */}
       <View style={styles.appHeader}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0, marginRight: 8 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0, marginRight: 8 }}>
           <Image
             source={require('./assets/logo.png')}
-            style={{ width: 32, height: 32, borderRadius: 10 }}
+            style={{ width: 42, height: 42, borderRadius: 10 }}
             resizeMode="contain"
           />
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -2421,9 +2421,9 @@ const styles = StyleSheet.create({
     minHeight: '100%',
   },
   authLogoBox: {
-    width: 68,
-    height: 68,
-    borderRadius: 22,
+    width: 96,
+    height: 96,
+    borderRadius: 26,
     backgroundColor: Colors.white,
     justifyContent: 'center',
     alignItems: 'center',

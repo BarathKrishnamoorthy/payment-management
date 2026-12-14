@@ -58,7 +58,7 @@ export const AdminLayout = ({ children }) => {
                 onClick={() => navigate('/admin/dashboard')}
                 className="flex items-center gap-2.5 cursor-pointer group"
               >
-                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-white p-1 border border-purple-200 shadow-purple-xs flex items-center justify-center transition-transform group-hover:scale-105">
+                <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-white p-1 border border-purple-200 shadow-purple-xs flex items-center justify-center transition-transform group-hover:scale-105">
                   <img
                     src="/logo-icon.png"
                     alt="My Money Notes Emblem"
@@ -207,10 +207,10 @@ export const AdminLayout = ({ children }) => {
       <footer className="border-t border-purple-100 bg-white py-4 mt-auto">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500 gap-2">
           <div className="flex items-center gap-2">
-            <img src="/logo-icon.png" alt="ERM" className="w-4 h-4 object-contain" />
-            <span className="font-bold text-slate-700">ERM Centralized Admin Platform</span>
+            <img src="/logo-icon.png" alt="My Money Notes" className="w-6 h-6 object-contain" />
+            <span className="font-bold text-slate-700">My Money Notes Admin Platform</span>
             <span>•</span>
-            <span className="text-brand-600 font-semibold">Every Rupee Matters</span>
+            <span className="text-brand-600 font-semibold">Central Control</span>
           </div>
           <div>
             poweredBy <span className="font-extrabold text-brand-700">RB NextWave</span>
