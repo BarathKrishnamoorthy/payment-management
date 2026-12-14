@@ -26,6 +26,24 @@ const OTP_WINDOW_MS = 15 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = Number(process.env.OTP_MAX_ATTEMPTS) || 5;
 const OTP_LOCK_MS = 15 * 60 * 1000;
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const DUMMY_TEST_OTP = (process.env.DUMMY_TEST_OTP || '123456').trim();
+
+const hasConfiguredSmsProvider = () =>
+  Boolean(
+    (process.env.TWILIO_ACCOUNT_SID?.trim() &&
+      process.env.TWILIO_AUTH_TOKEN?.trim() &&
+      (process.env.TWILIO_VERIFY_SERVICE_SID?.trim() ||
+        process.env.TWILIO_PHONE_NUMBER?.trim())) ||
+      process.env.FAST2SMS_API_KEY?.trim() ||
+      process.env.TWO_FACTOR_API_KEY?.trim() ||
+      process.env.SMS_WEBHOOK_URL?.trim()
+  );
+
+const isDummyOtpEnabled = () =>
+  process.env.ALLOW_DUMMY_OTP === 'true' ||
+  (process.env.ALLOW_DUMMY_OTP !== 'false' &&
+    process.env.ALLOW_DEMO_AUTH !== 'false' &&
+    !hasConfiguredSmsProvider());
 
 const detectPlatform = (req) => {
   const h = (req.headers['x-platform'] || '').toLowerCase();
@@ -102,8 +120,9 @@ const sendOtp = async (req, res) => {
 
     const allowDemo = process.env.ALLOW_DEMO_AUTH !== 'false';
     const isDemoPhone = cleanPhone === '9876543210' && allowDemo;
-    const otp = isDemoPhone
-      ? '123456'
+    const useDummyOtp = isDemoPhone || isDummyOtpEnabled();
+    const otp = useDummyOtp
+      ? DUMMY_TEST_OTP
       : Math.floor(100000 + Math.random() * 900000).toString();
     const otpHash = hashTokenValue(otp);
     const otpExpiry = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
@@ -176,7 +195,9 @@ const sendOtp = async (req, res) => {
       success: true,
       message: smsResult.success
         ? `SMS OTP sent to +91 ${cleanPhone.slice(-10)} via ${smsResult.provider}.`
-        : 'OTP generated. Check your SMS inbox or configured verification channel.',
+        : useDummyOtp
+          ? `Test mode active: use dummy OTP ${otp} for +91 ${cleanPhone.slice(-10)}.`
+          : 'OTP generated. Check your SMS inbox or configured verification channel.',
       phoneNumber: cleanPhone,
       expiresInSeconds: 600,
       resendCooldownSeconds: Math.round(OTP_RESEND_COOLDOWN_MS / 1000),
@@ -185,9 +206,10 @@ const sendOtp = async (req, res) => {
       isDbConnected: isDbReady(),
     };
 
-    // Never expose OTP in production responses unless explicit dev/test or demo user when allowed
-    if (process.env.NODE_ENV !== 'production' || isDemoPhone) {
+    // Expose OTP in dev/test, for demo phone, or when dummy test OTP is active and no real SMS was delivered
+    if (process.env.NODE_ENV !== 'production' || isDemoPhone || (!smsResult.success && useDummyOtp)) {
       responsePayload.otp = otp;
+      responsePayload.isDummyOtp = useDummyOtp;
     }
 
     return res.status(200).json(responsePayload);
@@ -223,7 +245,8 @@ const verifyOtp = async (req, res) => {
     }
 
     const allowDemo = process.env.ALLOW_DEMO_AUTH !== 'false';
-    const isDemoCred = cleanPhone === '9876543210' && inputOtp === '123456' && allowDemo;
+    const isDemoCred = cleanPhone === '9876543210' && inputOtp === DUMMY_TEST_OTP && allowDemo;
+    const isDummyCred = isDummyOtpEnabled() && inputOtp === DUMMY_TEST_OTP;
 
     if (isDbReady()) {
       const user = await User.findOne({ phoneNumber: cleanPhone });
@@ -249,8 +272,8 @@ const verifyOtp = async (req, res) => {
         });
       }
 
-      // Check expiry before comparing (except explicit demo credential)
-      if (!isDemoCred && (!user.otpExpiry || new Date() > new Date(user.otpExpiry))) {
+      // Check expiry before comparing (except explicit demo/dummy test credential)
+      if (!isDemoCred && !isDummyCred && (!user.otpExpiry || new Date() > new Date(user.otpExpiry))) {
         return res.status(400).json({
           success: false,
           message: 'OTP has expired. Please request a fresh OTP.',
@@ -259,7 +282,7 @@ const verifyOtp = async (req, res) => {
 
       const isTwilioApproved = await verifyTwilioVerifyOtp(cleanPhone, inputOtp);
       const isHashValid = verifyHashedValue(inputOtp, user.otp);
-      const isValid = isTwilioApproved || isHashValid || isDemoCred;
+      const isValid = isTwilioApproved || isHashValid || isDemoCred || isDummyCred;
 
       if (!isValid) {
         user.otpAttempts = (user.otpAttempts || 0) + 1;
@@ -317,7 +340,7 @@ const verifyOtp = async (req, res) => {
     }
 
     // In-memory fallback (only when MongoDB is unavailable)
-    const isVerified = fallbackStore.verifyOtp(cleanPhone, inputOtp) || isDemoCred;
+    const isVerified = fallbackStore.verifyOtp(cleanPhone, inputOtp) || isDemoCred || isDummyCred;
     if (!isVerified) {
       return res.status(400).json({
         success: false,

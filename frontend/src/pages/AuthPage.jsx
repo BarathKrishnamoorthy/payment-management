@@ -68,6 +68,7 @@ export const AuthPage = ({ onAuthSuccess }) => {
       return;
     }
 
+    setReceivedOtpDemo('');
     setLoading(true);
     try {
       if (isFirebaseConfigured()) {
@@ -369,7 +370,14 @@ export const AuthPage = ({ onAuthSuccess }) => {
                     6-Digit Verification Code
                   </label>
                   <button
-                    onClick={() => setStep('phone')}
+                    type="button"
+                    onClick={() => {
+                      setStep('phone');
+                      setOtp('');
+                      setReceivedOtpDemo('');
+                      setError('');
+                      setSuccessMsg('');
+                    }}
                     className="text-xs text-brand-600 hover:underline font-medium"
                   >
                     Change Number

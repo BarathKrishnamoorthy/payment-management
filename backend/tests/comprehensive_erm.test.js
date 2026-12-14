@@ -122,6 +122,18 @@ async function runTests() {
   const userA = await loginUser('9300000001', 'Arjun User A', 'arjun@test.in');
   const userB = await loginUser('9300000002', 'Meera User B', 'meera@test.in');
 
+  // Verify dummy test OTP (123456) works for any arbitrary phone number when no SMS provider is configured
+  const arbitraryPhone = '9444455555';
+  const sendAnyRes = await request('POST', '/api/auth/send-otp', { phoneNumber: arbitraryPhone });
+  assert(
+    sendAnyRes.status === 200 && sendAnyRes.body.otp === '123456' && sendAnyRes.body.isDummyOtp === true,
+    'Dummy test OTP 123456 returned for any phone number in test mode'
+  );
+  const badOtpRes = await request('POST', '/api/auth/verify-otp', { phoneNumber: arbitraryPhone, otp: '999999' });
+  assert(badOtpRes.status === 400, 'Wrong OTP still rejected even with dummy test mode active');
+  const goodDummyRes = await request('POST', '/api/auth/verify-otp', { phoneNumber: arbitraryPhone, otp: '123456' });
+  assert(goodDummyRes.status === 200 && goodDummyRes.body.token, 'Dummy OTP 123456 verifies cleanly for any phone number');
+
   // Verify OTP stored in DB is hashed, not plaintext
   const sendHashedRes = await request('POST', '/api/auth/send-otp', { phoneNumber: '9300000009' });
   assert(sendHashedRes.status === 200, 'OTP generated for security check user');
