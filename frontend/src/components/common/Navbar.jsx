@@ -139,7 +139,11 @@ export const Navbar = ({
   const initial = (displayName.charAt(0) || 'U').toUpperCase();
 
   return (
-    <header className="sticky top-0 z-40 px-2.5 sm:px-4 xl:px-6 pt-3 pb-2 w-full max-w-full overflow-x-clip">
+    <header
+      className={`${
+        isMobileMenuOpen ? 'relative z-10' : 'sticky top-0 z-40'
+      } px-2.5 sm:px-4 xl:px-6 pt-3 pb-2 w-full max-w-full overflow-x-clip`}
+    >
       <div className="w-full max-w-[1600px] mx-auto bg-white rounded-2xl lg:rounded-full border border-purple-100 shadow-[0_6px_25px_rgba(124,58,237,0.06)] px-3 sm:px-4 xl:px-6 py-2 flex items-center justify-between gap-2 xl:gap-3 transition-all">
         {/* Left: Brand Logo & Title */}
         <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink">
@@ -307,8 +311,18 @@ export const Navbar = ({
 
           <button
             type="button"
+            onClick={() => navigate('/transactions?focus=search')}
+            className="md:hidden p-2 rounded-full hover:bg-purple-50 text-slate-700 transition-colors shrink-0 min-w-[38px] min-h-[38px] flex items-center justify-center"
+            title={t('nav.searchPlaceholder', 'Search transactions')}
+            aria-label="Search transactions"
+          >
+            <Search className="w-4 h-4 text-slate-700" />
+          </button>
+
+          <button
+            type="button"
             onClick={toggleDarkMode}
-            className="p-2 rounded-full hover:bg-purple-50 text-slate-700 transition-colors shrink-0"
+            className="p-2 rounded-full hover:bg-purple-50 text-slate-700 transition-colors shrink-0 min-w-[38px] min-h-[38px] flex items-center justify-center"
             title={isDark ? t('common.lightMode', 'Light Mode') : t('common.darkMode', 'Dark Mode')}
             aria-label="Toggle dark mode"
           >

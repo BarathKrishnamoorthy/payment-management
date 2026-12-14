@@ -113,15 +113,15 @@ export const Sidebar = ({
         </div>
       </aside>
 
-      {/* 2. MOBILE RESPONSIVE SIDEBAR DRAWER (< md screens) */}
+      {/* 2. MOBILE / TABLET RESPONSIVE SIDEBAR DRAWER (< lg screens) */}
       {isMobileOpen && (
-        <div className="fixed inset-0 z-50 md:hidden overflow-hidden">
+        <div className="fixed inset-0 z-[80] lg:hidden overflow-hidden">
           <div
-            className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm transition-opacity animate-fadeIn"
+            className="fixed inset-0 bg-slate-900/55 backdrop-blur-sm transition-opacity animate-fadeIn z-[80]"
             onClick={onCloseMobile}
           />
 
-          <div className="fixed inset-y-0 left-0 max-w-[280px] w-full bg-white shadow-2xl flex flex-col justify-between z-10 animate-slideRight overflow-y-auto">
+          <div className="fixed inset-y-0 left-0 max-w-[300px] w-[85vw] bg-white shadow-2xl flex flex-col justify-between z-[90] animate-slideRight overflow-y-auto h-[100dvh] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
             <div>
               <div className="p-4 border-b border-purple-100/70 flex items-center justify-between bg-brand-50">
                 <div className="flex items-center gap-3">
@@ -169,7 +169,7 @@ export const Sidebar = ({
                     <button
                       key={item.path}
                       onClick={() => handleNavigate(item.path)}
-                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl text-xs font-bold transition-all ${
+                      className={`w-full flex items-center justify-between px-3.5 py-3 min-h-[44px] rounded-2xl text-xs font-bold transition-all ${
                         isActive
                           ? 'bg-brand-600 text-white shadow-purple-sm'
                           : 'text-slate-700 hover:text-brand-700 hover:bg-purple-50/80'

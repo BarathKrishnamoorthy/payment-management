@@ -18,6 +18,7 @@ import {
   Switch,
   BackHandler,
   Linking,
+  RefreshControl,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView as SafeAreaContainer } from 'react-native-safe-area-context';
 import NetInfo from '@react-native-community/netinfo';
@@ -124,6 +125,8 @@ export default function App() {
   const [notifications, setNotifications] = useState<any[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [showNotifModal, setShowNotifModal] = useState(false);
+  const [showMoreSheet, setShowMoreSheet] = useState(false);
+  const [refreshingDash, setRefreshingDash] = useState(false);
 
   // Family & Invitations State
   const [familyWorkspace, setFamilyWorkspace] = useState<any>(null);
@@ -1121,17 +1124,24 @@ export default function App() {
 
         <View style={styles.headerRightActions}>
           <TouchableOpacity
-            style={styles.headerGuideBtn}
+            style={styles.headerIconBtn}
             onPress={() => setGuidanceVisible(true)}
+            accessibilityLabel="How to use guide"
           >
-            <Text style={styles.headerGuideText} numberOfLines={1}>📖 Guide</Text>
+            <Text style={styles.headerIconText}>?</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={styles.headerTourBtn}
-            onPress={handleReplayTour}
+            style={styles.headerIconBtn}
+            onPress={() => {
+              const next = themeMode === 'dark' ? 'light' : 'dark';
+              setThemeMode(next);
+              MobileStorage.savePreferences({ theme: next });
+              MobileAPI.updatePreferences({ themePreference: next }).catch(() => {});
+            }}
+            accessibilityLabel="Toggle dark mode"
           >
-            <Text style={styles.headerTourText} numberOfLines={1}>✨ Tour</Text>
+            <Text style={styles.headerIconText}>{themeMode === 'dark' ? '☀️' : '🌙'}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -1144,6 +1154,7 @@ export default function App() {
                 setUnreadCount(nRes.unreadCount || 0);
               }
             }}
+            accessibilityLabel="Notifications"
           >
             <Text style={styles.headerBellText}>🔔</Text>
             {(unreadCount > 0 || notifications.filter((n) => !n.isRead).length > 0) && (
@@ -1181,7 +1192,21 @@ export default function App() {
       <View style={styles.contentArea}>
         {/* TAB 1: DASHBOARD */}
         {activeTab === 'dashboard' && (
-          <ScrollView contentContainerStyle={styles.tabScroll}>
+          <ScrollView
+            contentContainerStyle={[styles.tabScroll, { paddingBottom: 96 }]}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshingDash}
+                onRefresh={async () => {
+                  setRefreshingDash(true);
+                  await loadDashboardData(dashTimeframe).catch(() => {});
+                  setRefreshingDash(false);
+                }}
+                tintColor={theme.primary}
+                colors={[theme.primary]}
+              />
+            }
+          >
             {dashError ? (
               <View style={{ backgroundColor: '#FFE4E6', padding: 12, borderRadius: 14, marginBottom: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Text style={{ color: '#9F1239', fontSize: 12, fontWeight: '700', flex: 1 }}>{dashError}</Text>
@@ -1430,7 +1455,7 @@ export default function App() {
             <FlatList
               data={transactions}
               keyExtractor={(item) => item._id}
-              contentContainerStyle={{ padding: 16 }}
+              contentContainerStyle={{ padding: 16, paddingBottom: 96 }}
               renderItem={({ item }) => (
                 <View style={styles.listCard}>
                   <View style={{ flex: 1 }}>
@@ -2005,31 +2030,41 @@ export default function App() {
         )}
       </View>
 
-      {/* Bottom Navigation Strip (Scrollable on small screens so every module fits cleanly) */}
+      {/* Quick-Add Floating Action Button on Home & Expenses */}
+      {(activeTab === 'dashboard' || activeTab === 'transactions') && (
+        <TouchableOpacity
+          activeOpacity={0.85}
+          style={styles.fabBtn}
+          onPress={() => setShowAddTxnModal(true)}
+          accessibilityLabel="Add income or expense"
+        >
+          <Text style={styles.fabBtnText}>+</Text>
+        </TouchableOpacity>
+      )}
+
+      {/* Clean 5-Tab Mobile Bottom Navigation Bar */}
       <View style={[styles.bottomNav, { backgroundColor: theme.surface, borderTopColor: theme.border }]}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexGrow: 1, justifyContent: 'space-around' }}>
         {[
           { id: 'dashboard', label: mt(lang, 'dashboard'), icon: '🏠' },
           { id: 'transactions', label: mt(lang, 'transactions'), icon: '💳' },
-          { id: 'planning', label: mt(lang, 'planning'), icon: '🎯' },
-          { id: 'wallets', label: mt(lang, 'accounts'), icon: '🏦' },
-          { id: 'recurring', label: mt(lang, 'recurring'), icon: '🔄' },
           { id: 'family', label: mt(lang, 'family'), icon: '👨\u200d👩\u200d👧' },
-          { id: 'reports', label: mt(lang, 'reports'), icon: '📈' },
-          { id: 'assistant', label: mt(lang, 'assistant'), icon: '🤖' },
-          { id: 'profile', label: mt(lang, 'profile'), icon: '⚙️' },
+          { id: 'planning', label: mt(lang, 'planning'), icon: '🎯' },
         ].map((item) => {
           const isActive = activeTab === item.id;
           return (
             <TouchableOpacity
               key={item.id}
-              style={[styles.navItem, { minWidth: 64 }]}
+              activeOpacity={0.7}
+              style={styles.navItem}
               onPress={() => {
+                setShowMoreSheet(false);
                 setActiveTab(item.id as MobileTabId);
                 checkModuleTutorial(user, item.id);
               }}
             >
-              <Text style={styles.navIcon}>{item.icon}</Text>
+              <View style={[styles.navIconWrap, isActive && { backgroundColor: '#F3E8FF' }]}>
+                <Text style={styles.navIcon}>{item.icon}</Text>
+              </View>
               <Text
                 numberOfLines={1}
                 style={[
@@ -2043,8 +2078,119 @@ export default function App() {
             </TouchableOpacity>
           );
         })}
-        </ScrollView>
+
+        <TouchableOpacity
+          activeOpacity={0.7}
+          style={styles.navItem}
+          onPress={() => setShowMoreSheet(true)}
+        >
+          <View
+            style={[
+              styles.navIconWrap,
+              ['wallets', 'recurring', 'reports', 'assistant', 'profile'].includes(activeTab) && {
+                backgroundColor: '#F3E8FF',
+              },
+            ]}
+          >
+            <Text style={styles.navIcon}>☰</Text>
+          </View>
+          <Text
+            numberOfLines={1}
+            style={[
+              styles.navLabel,
+              { color: theme.textSecondary },
+              ['wallets', 'recurring', 'reports', 'assistant', 'profile'].includes(activeTab) && {
+                color: theme.primary,
+                fontWeight: 'bold',
+              },
+            ]}
+          >
+            More
+          </Text>
+        </TouchableOpacity>
       </View>
+
+      {/* "More Modules" Mobile Bottom Sheet */}
+      <Modal visible={showMoreSheet} transparent animationType="slide" onRequestClose={() => setShowMoreSheet(false)}>
+        <View style={styles.sheetOverlay}>
+          <TouchableOpacity style={{ flex: 1 }} activeOpacity={1} onPress={() => setShowMoreSheet(false)} />
+          <View style={[styles.sheetContainer, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <View style={styles.sheetHandle} />
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <View>
+                <Text style={[styles.modalTitle, { marginBottom: 2, color: theme.text }]}>All Modules & Tools</Text>
+                <Text style={{ fontSize: 11, color: theme.textSecondary }}>My Money Notes • Mobile Quick Menu</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setShowMoreSheet(false)}
+                style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, backgroundColor: '#F3E8FF' }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: 'bold', color: Colors.primaryDark }}>Close</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 420 }} showsVerticalScrollIndicator={false}>
+              {[
+                { id: 'wallets', icon: '🏦', title: mt(lang, 'accounts'), desc: 'Cash, Bank, UPI wallets & transfers' },
+                { id: 'recurring', icon: '🔄', title: mt(lang, 'recurring'), desc: 'EMIs, loans, rent & automated alerts' },
+                { id: 'reports', icon: '📈', title: mt(lang, 'reports'), desc: 'Monthly spending & financial summaries' },
+                { id: 'assistant', icon: '🤖', title: mt(lang, 'assistant'), desc: 'Ask questions about your finances' },
+                { id: 'profile', icon: '⚙️', title: mt(lang, 'profile'), desc: 'Language, alerts, privacy & account' },
+              ].map((mod) => {
+                const isModActive = activeTab === mod.id;
+                return (
+                  <TouchableOpacity
+                    key={mod.id}
+                    activeOpacity={0.75}
+                    style={[
+                      styles.sheetRowBtn,
+                      {
+                        backgroundColor: isModActive ? '#F3E8FF' : theme.background,
+                        borderColor: isModActive ? Colors.primary : theme.border,
+                      },
+                    ]}
+                    onPress={() => {
+                      setShowMoreSheet(false);
+                      setActiveTab(mod.id as MobileTabId);
+                      checkModuleTutorial(user, mod.id);
+                    }}
+                  >
+                    <Text style={{ fontSize: 22 }}>{mod.icon}</Text>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.cardTitle, { color: isModActive ? Colors.primaryDark : theme.text }]}>
+                        {mod.title}
+                      </Text>
+                      <Text style={[styles.cardSub, { color: theme.textSecondary }]}>{mod.desc}</Text>
+                    </View>
+                    <Text style={{ fontSize: 16, color: Colors.primary, fontWeight: 'bold' }}>›</Text>
+                  </TouchableOpacity>
+                );
+              })}
+
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
+                <TouchableOpacity
+                  style={[styles.resetTourBtn, { flex: 1, marginBottom: 0 }]}
+                  onPress={() => {
+                    setShowMoreSheet(false);
+                    setGuidanceVisible(true);
+                  }}
+                >
+                  <Text style={styles.resetTourText}>📖 Guide</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.resetTourBtn, { flex: 1, marginBottom: 0 }]}
+                  onPress={() => {
+                    setShowMoreSheet(false);
+                    handleReplayTour();
+                  }}
+                >
+                  <Text style={styles.resetTourText}>✨ Tour</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       {/* Notifications & Family Invitations Modal */}
       <Modal visible={showNotifModal} transparent animationType="slide">
@@ -2259,7 +2405,7 @@ export default function App() {
       <Modal visible={showAddTxnModal} transparent animationType="slide">
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
           <View style={[styles.modalCard, { maxHeight: '88%' }]}>
-            <ScrollView>
+            <ScrollView keyboardShouldPersistTaps="handled">
               <Text style={styles.modalTitle}>Record Transaction</Text>
             <View style={styles.typeToggleRow}>
               <TouchableOpacity
@@ -2322,7 +2468,7 @@ export default function App() {
       <Modal visible={showAddRecModal} transparent animationType="slide">
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
           <View style={[styles.modalCard, { maxHeight: '88%' }]}>
-            <ScrollView>
+            <ScrollView keyboardShouldPersistTaps="handled">
               <Text style={styles.modalTitle}>Add Recurring Schedule</Text>
             <TextInput
               style={styles.textInput}
@@ -2366,7 +2512,7 @@ export default function App() {
       <Modal visible={showEditProfileModal} transparent animationType="slide">
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlay}>
           <View style={[styles.modalCard, { maxHeight: '88%' }]}>
-            <ScrollView>
+            <ScrollView keyboardShouldPersistTaps="handled">
               <Text style={styles.modalTitle}>Edit Customer Profile</Text>
             <TextInput
               style={styles.textInput}
@@ -2603,6 +2749,19 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
+  headerIconBtn: {
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  headerIconText: {
+    color: Colors.white,
+    fontSize: 15,
+    fontWeight: '800',
+  },
   headerBellBtn: {
     position: 'relative',
     padding: 6,
@@ -2814,19 +2973,81 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.white,
     borderTopWidth: 1,
     borderTopColor: '#E9D5FF',
-    paddingVertical: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
   },
   navItem: {
     flex: 1,
     alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 50,
+  },
+  navIconWrap: {
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 12,
+    marginBottom: 2,
   },
   navIcon: {
-    fontSize: 18,
+    fontSize: 19,
   },
   navLabel: {
     fontSize: 10,
+    fontWeight: '600',
     color: Colors.textSecondary,
-    marginTop: 2,
+  },
+  fabBtn: {
+    position: 'absolute',
+    right: 18,
+    bottom: 76,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: Colors.primary,
+    justifyContent: 'center',
+    alignItems: 'center',
+    elevation: 6,
+    shadowColor: '#4C1D95',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+  },
+  fabBtnText: {
+    color: Colors.white,
+    fontSize: 28,
+    fontWeight: '600',
+    lineHeight: 32,
+  },
+  sheetOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'flex-end',
+  },
+  sheetContainer: {
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    borderTopWidth: 1,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 24,
+  },
+  sheetHandle: {
+    width: 42,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#CBD5E1',
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  sheetRowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+    marginBottom: 10,
+    minHeight: 60,
   },
   profileHeaderCard: {
     alignItems: 'center',

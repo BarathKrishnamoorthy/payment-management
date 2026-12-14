@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-
 import { useAuth } from './context/AuthContext';
 import { Navbar } from './components/common/Navbar';
 import { Sidebar } from './components/common/Sidebar';
+import { MobileBottomNav } from './components/common/MobileBottomNav';
 import { NotificationDrawer } from './components/common/NotificationDrawer';
 import { ModuleGuidanceModal } from './components/guidance/ModuleGuidanceModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
@@ -169,6 +170,14 @@ const AppLayout = ({ children, activeModule }) => {
     setIsMobileSidebarOpen(false);
   }, [location.pathname]);
 
+  // Lock background scroll while mobile sidebar drawer is open
+  useEffect(() => {
+    document.body.style.overflow = isMobileSidebarOpen ? 'hidden' : '';
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [isMobileSidebarOpen]);
+
   return (
     <div className="min-h-screen bg-[#FAF7FF] flex flex-col font-sans relative overflow-x-hidden">
       {/* Decorative organic purple background glow */}
@@ -202,8 +211,8 @@ const AppLayout = ({ children, activeModule }) => {
         </div>
       )}
 
-      {/* Main Container: Sidebar + Content */}
-      <div className="flex-1 flex w-full relative z-10">
+      {/* Main Container: Sidebar + Content (no z-index trap so mobile drawer always overlays header cleanly) */}
+      <div className="flex-1 flex w-full relative">
         {/* Sidebar (Desktop icon dock + Mobile responsive slide-out drawer) */}
         <Sidebar
           onOpenGuidance={() => setShowGuidance(true)}
@@ -212,15 +221,21 @@ const AppLayout = ({ children, activeModule }) => {
         />
 
         {/* Dynamic Page Canvas with Error Boundary */}
-        <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6 overflow-x-hidden">
+        <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 pb-24 lg:pb-6 overflow-x-hidden">
           <ErrorBoundary>
             {children}
           </ErrorBoundary>
         </main>
       </div>
 
+      {/* Mobile App-Style Fixed Bottom Navigation */}
+      <MobileBottomNav
+        isSidebarOpen={isMobileSidebarOpen}
+        onOpenMenu={() => setIsMobileSidebarOpen(true)}
+      />
+
       {/* Universal Footer */}
-      <footer className="border-t border-purple-100/70 bg-white/80 backdrop-blur-sm py-4 px-4 sm:px-8 relative z-10">
+      <footer className="border-t border-purple-100/70 bg-white/80 backdrop-blur-sm py-4 pb-20 lg:pb-4 px-4 sm:px-8 relative z-10">
         <div className="max-w-[1600px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2.5">
             <img src="/logo-icon.png" alt="My Money Notes Logo" className="w-7 h-7 object-contain" />

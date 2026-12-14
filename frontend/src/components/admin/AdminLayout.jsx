@@ -39,8 +39,12 @@ export const AdminLayout = ({ children }) => {
 
   return (
     <div className="min-h-screen bg-[#FAF8FD] flex flex-col font-sans text-slate-800 antialiased">
-      {/* Top Floating Glass Header */}
-      <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-purple-100 shadow-purple-xs">
+      {/* Top Floating Glass Header (non-sticky while mobile drawer is open) */}
+      <header
+        className={`${
+          mobileMenuOpen ? 'relative z-20' : 'sticky top-0 z-40'
+        } bg-white/90 backdrop-blur-md border-b border-purple-100 shadow-purple-xs`}
+      >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
             
